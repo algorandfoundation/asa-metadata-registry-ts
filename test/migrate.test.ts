@@ -11,6 +11,7 @@ import {
   Arc90Compliance,
   Arc90Uri,
   AsaMetadataRegistry,
+  AsaNotFoundError,
   AssetMetadata,
   IrreversibleFlags,
   MAX_METADATA_SIZE,
@@ -294,7 +295,7 @@ describe('pre-flight checks', () => {
         metadata: minimalMetadata,
         arc3Compliant: false,
       }),
-    ).rejects.toThrow('does not exist')
+    ).rejects.toThrow(AsaNotFoundError)
   })
 
   test('asset without metadata passes', async () => {

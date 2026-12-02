@@ -229,6 +229,14 @@ describe('write options', () => {
     }).toThrow(TypeError)
   })
 
+  test.each(['extraResources', 'feePaddingTxns'] as const)('negative %s is rejected', async (field) => {
+    // Like Python's WriteOptions: rejected before anything is built.
+    const writer = new AsaMetadataRegistryWrite({ client: mockClient })
+    const options: WriteOptions = { ...writeOptionsDefault, [field]: -1 }
+    const assetManager = {} as TransactionSignerAccount
+    await expect(writer.buildDeleteMetadataGroup({ assetManager, assetId: 1, options })).rejects.toThrow(RangeError)
+  })
+
   test('custom options', () => {
     // Test custom WriteOptions configuration.
     const opts: WriteOptions = {
@@ -1597,6 +1605,52 @@ describe('high-level replace methods', () => {
 
     beforeEach(async () => {
       assetId = await createArc89Asa({ assetManager, appClient: client })
+    })
+
+    test('replace and slice keep the flag properties', async () => {
+      // The ARC-20 flag of the record stays: the new body must still declare the app.
+      const arc20AssetId = await createArc3TestAsa({ assetManager, defaultFrozen: true, clawback: assetManager.addr })
+      const metadata = AssetMetadata.fromJson({
+        assetId: arc20AssetId,
+        jsonObj: { name: 'Smart', properties: { 'arc-20': { 'application-id': 12345 } } },
+        flags: new MetadataFlags({
+          reversible: new ReversibleFlags({ arc20: true }),
+          irreversible: new IrreversibleFlags(),
+        }),
+      })
+      await writer.createMetadata({ assetManager, metadata })
+
+      await expect(
+        writer.replaceMetadata({
+          assetManager,
+          metadata: AssetMetadata.fromJson({ assetId: arc20AssetId, jsonObj: { name: 'Smart' } }),
+        }),
+      ).rejects.toThrow(InvalidArc3PropertiesError)
+      const offset = new TextDecoder().decode(metadata.body.rawBytes).indexOf('arc-20')
+      await expect(
+        writer.replaceMetadataSlice({ assetManager, assetId: arc20AssetId, offset, payload: encode('ARC') }),
+      ).rejects.toThrow(InvalidArc3PropertiesError)
+    })
+
+    test('replace slice in two calls', async () => {
+      // The second slice call needs the opcode budget the group pools for it.
+      const size = 20_000
+      await writer.createMetadata({
+        assetManager,
+        metadata: AssetMetadata.fromBytes({
+          assetId,
+          metadataBytes: new Uint8Array(size).fill(0x78),
+          validateJsonObject: false,
+        }),
+        validateArc3: false,
+      })
+      const payload = new Uint8Array(getDefaultRegistryParams().replacePayloadMaxSize + 1).fill(0x79)
+
+      await writer.replaceMetadataSlice({ assetManager, assetId, offset: 0, payload, validate: false })
+
+      const expected = new Uint8Array(size).fill(0x78)
+      expected.set(payload)
+      expect((await getMetadataBox(assetId)).body.rawBytes).toEqual(expected)
     })
 
     test('replace slice', async () => {

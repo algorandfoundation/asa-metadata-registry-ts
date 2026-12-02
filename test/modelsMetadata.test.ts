@@ -606,6 +606,13 @@ describe('asset metadata', () => {
     AssetMetadata.fromBytes({ assetId: 789n, metadataBytes: empty, flags, validateJsonObject: false })
   })
 
+  test('from bytes copies the buffer', () => {
+    const buffer = new TextEncoder().encode('{"name":"good"}')
+    const metadata = AssetMetadata.fromBytes({ assetId: 1n, metadataBytes: buffer })
+    buffer.set(new TextEncoder().encode('evil'), 9)
+    expect(new TextDecoder().decode(metadata.body.rawBytes)).toBe('{"name":"good"}')
+  })
+
   test('from json with deprecated by', () => {
     // Test fromJson with deprecatedBy.
     const obj = { name: 'My Token' }

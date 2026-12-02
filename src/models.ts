@@ -1085,7 +1085,7 @@ export class AssetMetadata {
       throw new TypeError('metadataBytes must be Uint8Array')
     }
 
-    const body = new MetadataBody(args.metadataBytes)
+    const body = new MetadataBody(args.metadataBytes.slice()) // a copy: the caller may reuse its buffer
     body.validateSize()
 
     let finalFlags = args.flags ?? MetadataFlags.empty()

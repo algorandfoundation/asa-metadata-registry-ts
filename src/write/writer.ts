@@ -40,6 +40,7 @@ import {
   decodeMetadataJson,
   isArc3Asa,
   validateArc3Properties,
+  validateFlagProperties,
   validateArc3Schema,
   validateArc3Values,
 } from '../validation.js'
@@ -85,6 +86,15 @@ export const writeOptionsDefault: Readonly<WriteOptions> = Object.freeze({
   coverAppCallInnerTransactionFees: true, // composer.send() options
   populateAppCallResources: true, // composer.send() options
 })
+
+/** The given write options, or the default ones; negative values are rejected. */
+const resolveOptions = (options?: WriteOptions): WriteOptions => {
+  const opt = options ?? writeOptionsDefault
+  if (opt.extraResources < 0 || opt.feePaddingTxns < 0) {
+    throw new RangeError('extraResources and feePaddingTxns must be >= 0')
+  }
+  return opt
+}
 
 /*
  * Helper to build default send params from WriteOptions.
@@ -230,10 +240,11 @@ export class AsaMetadataRegistryWrite {
     metadata: AssetMetadata
     options?: WriteOptions
   }): Promise<AsaMetadataRegistryComposer<unknown[]>> {
-    const opt = args.options ?? writeOptionsDefault
+    const opt = resolveOptions(args.options)
     const { metadata } = args
     const params = await this.getParams()
 
+    metadata.body.validateSize(params)
     const chunks = metadata.body.chunkedPayload(params)
     const ioExtra = boxIoExtraResources(params.headerSize + metadata.body.size, chunks.length - 1)
 
@@ -288,7 +299,7 @@ export class AsaMetadataRegistryWrite {
     options?: WriteOptions
     assumeCurrentSize?: number | null
   }): Promise<AsaMetadataRegistryComposer<unknown[]>> {
-    const opt = args.options ?? writeOptionsDefault
+    const opt = resolveOptions(args.options)
     const avm = new AsaMetadataRegistryAvmRead({ client: this.client })
 
     let currentSize = args.assumeCurrentSize ?? null
@@ -317,6 +328,7 @@ export class AsaMetadataRegistryWrite {
   }): Promise<AsaMetadataRegistryComposer<unknown[]>> {
     const { metadata, options } = args
     const params = await this.getParams()
+    metadata.body.validateSize(params)
     const chunks = metadata.body.chunkedPayload(params)
     // The whole existing box is touched (resize), size the I/O budget on it.
     const ioExtra = boxIoExtraResources(params.headerSize + args.currentSize, chunks.length - 1)
@@ -359,6 +371,7 @@ export class AsaMetadataRegistryWrite {
   }): Promise<AsaMetadataRegistryComposer<unknown[]>> {
     const { metadata, options } = args
     const params = await this.getParams()
+    metadata.body.validateSize(params)
     const chunks = metadata.body.chunkedPayload(params)
     const ioExtra = boxIoExtraResources(params.headerSize + metadata.body.size, chunks.length - 1)
 
@@ -413,7 +426,7 @@ export class AsaMetadataRegistryWrite {
     options?: WriteOptions
   }): Promise<AsaMetadataRegistryComposer<unknown[]>> {
     if (!Number.isInteger(args.offset)) throw new TypeError('offset must be an integer')
-    const opt = args.options ?? writeOptionsDefault
+    const opt = resolveOptions(args.options)
     const params = await this.getParams()
     const payloadBytes = toBytes(args.payload, 'payload')
 
@@ -462,7 +475,7 @@ export class AsaMetadataRegistryWrite {
     assetId: bigint | number
     options?: WriteOptions
   }): Promise<AsaMetadataRegistryComposer<unknown[]>> {
-    const opt = args.options ?? writeOptionsDefault
+    const opt = resolveOptions(args.options)
     const ioExtra = await this.boxExtraResources(args.assetId)
 
     const build = async (feePool: number) => {
@@ -547,6 +560,13 @@ export class AsaMetadataRegistryWrite {
   }): Promise<MbrDelta> {
     if (args.validateArc3 ?? true) {
       await validateArc3Decimals(this.client, args.metadata)
+      // The Flags of the record stay: the new body must still honour them
+      const box = await parseMetadataBox(this.client, args.metadata.assetId)
+      if (box !== null) {
+        const bodyJson = args.metadata.body.json
+        validateFlagProperties(bodyJson, box.header.flags)
+        if (box.header.flags.irreversible.arc3) validateArc3Schema(bodyJson)
+      }
     }
 
     const composer = await this.buildReplaceMetadataGroup({
@@ -568,7 +588,8 @@ export class AsaMetadataRegistryWrite {
    * Replace a slice of the on-chain metadata.
    *
    * With `validate` (default), the complete post-replacement Metadata is validated client side,
-   * as ARC-89 requires: it must decode to a JSON object (and match the ARC-3 schema if flagged).
+   * as ARC-89 requires: it must decode to a JSON object, keep the `properties` of the ARC-20/ARC-62
+   * flags of the record, and match the ARC-3 schema if flagged.
    *
    * @throws {TypeError} If `offset` is not an integer.
    * @throws {MetadataNotFoundError} If the Asset has no metadata (with `validate`).
@@ -595,6 +616,7 @@ export class AsaMetadataRegistryWrite {
       }
       const newBody = concatBytes([body.slice(0, args.offset), payload, body.slice(args.offset + payload.length)])
       const obj = decodeMetadataJson(newBody)
+      validateFlagProperties(obj, box.header.flags)
       if (box.header.flags.irreversible.arc3) validateArc3Schema(obj)
     }
 
@@ -655,7 +677,7 @@ export class AsaMetadataRegistryWrite {
       }
     }
 
-    const opt = args.options ?? writeOptionsDefault
+    const opt = resolveOptions(args.options)
     const ioExtra = await this.boxExtraResources(args.assetId)
 
     const build = async (feePool: number) => {
@@ -691,7 +713,7 @@ export class AsaMetadataRegistryWrite {
         `Invalid irreversible flag index: ${args.flagIndex}, must be in [2, 6]. Flags 0, 1 are creation only. Flag 7 is reserved to set_immutable.`,
       )
     }
-    const opt = args.options ?? writeOptionsDefault
+    const opt = resolveOptions(args.options)
     const ioExtra = await this.boxExtraResources(args.assetId)
 
     const build = async (feePool: number) => {
@@ -721,7 +743,7 @@ export class AsaMetadataRegistryWrite {
     options?: WriteOptions
     sendParams?: SendParams | null
   }): Promise<void> {
-    const opt = args.options ?? writeOptionsDefault
+    const opt = resolveOptions(args.options)
     const ioExtra = await this.boxExtraResources(args.assetId)
 
     const build = async (feePool: number) => {
@@ -751,7 +773,7 @@ export class AsaMetadataRegistryWrite {
     options?: WriteOptions
     sendParams?: SendParams | null
   }): Promise<void> {
-    const opt = args.options ?? writeOptionsDefault
+    const opt = resolveOptions(args.options)
     const ioExtra = await this.boxExtraResources(args.assetId)
 
     const build = async (feePool: number) => {
