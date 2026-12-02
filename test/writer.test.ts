@@ -8,7 +8,7 @@
  * - High-level send methods (e.g., createMetadata, replaceMetadata)
  * - Flag management methods
  * - Utility methods
- * - Fee pooling and padding (opcode budget, Box I/O resources, app args surcharge)
+ * - Fee pooling and padding (fee from simulate, Box I/O resources)
  * - Extra resources handling
  * - Error handling and edge cases
  */
@@ -27,7 +27,6 @@ import {
   InvalidSliceError,
   MAX_BOX_SIZE,
   MAX_METADATA_SIZE,
-  MAX_PAGES,
   MetadataArc3Error,
   MetadataEncodingError,
   MetadataNotFoundError,
@@ -58,17 +57,7 @@ import type {
 } from '@/generated'
 import { parseMbrDelta } from '@/internal/avm'
 import * as validation from '@/validation'
-import {
-  ARC89_CREATE_METADATA_FIXED_SIZE,
-  ARC89_EXTRA_PAYLOAD_FIXED_SIZE,
-  ARC89_REPLACE_METADATA_SLICE_FIXED_SIZE,
-  appArgsSurchargeFee,
-  appendExtraResources,
-  boxIoExtraResources,
-  chunksForSlice,
-  hashBudgetTxns,
-  tailBudgetTxns,
-} from '@/internal/writer'
+import { appendExtraResources, boxIoExtraResources, chunksForSlice } from '@/internal/writer'
 import {
   ARC90_NETAUTH,
   type AddressWithSigners,
@@ -134,18 +123,22 @@ const repeat = <T>(count: number, value: T): T[] => Array.from({ length: count }
 
 /**
  * Build (without sending) a writer group and assert its composition: the transaction sequence (ABI
- * method name, or transaction type) and the fee pool, pooled on the first app call (all others are fee-less).
+ * method name, or transaction type) and the fee pool, pooled on the first app call (all others are
+ * fee-less): the fee simulate reports for the group, plus `feePadding`.
  */
 const expectGroup = async (
   composer: AsaMetadataRegistryComposer<unknown[]>,
-  expected: { txns: readonly string[]; feePool: number },
+  expected: { txns: readonly string[]; feePadding?: number },
 ) => {
   const { transactions, methodCalls } = await (await composer.composer()).buildTransactions()
   expect(transactions.map((txn, i) => methodCalls.get(i)?.name ?? txn.type)).toEqual(expected.txns)
+  const { simulateResponse } = await composer.simulate({ allowUnnamedResources: true, skipSignatures: true })
+  const group = simulateResponse.txnGroups[0]!
+  const minFee = BigInt((await algorand.getSuggestedParams()).minFee)
+  const feePool = (minFee * BigInt(group.groupUsage!) + 999_999n) / 1_000_000n + BigInt(expected.feePadding ?? 0)
+  expect(BigInt(group.groupFeesPaid!)).toBe(feePool)
   const head = transactions.findIndex((txn) => txn.type === TransactionType.appl)
-  expect(transactions.map((txn) => txn.fee)).toEqual(
-    transactions.map((_, i) => (i === head ? BigInt(expected.feePool) : 0n)),
-  )
+  expect(transactions.map((txn) => txn.fee)).toEqual(transactions.map((_, i) => (i === head ? feePool : 0n)))
   return transactions
 }
 
@@ -289,24 +282,10 @@ describe('chunking helpers', () => {
     expect(() => chunksForSlice(payload, 0)).toThrow(new RangeError('maxSize must be > 0'))
     expect(() => chunksForSlice(payload, -1)).toThrow(new RangeError('maxSize must be > 0'))
   })
-
-  test('app args surcharge fee', () => {
-    // Test exact pooled fee rounding for oversized application arguments.
-    expect(appArgsSurchargeFee(1000, [2048])).toBe(0)
-    expect(appArgsSurchargeFee(1000, [4112])).toBe(207)
-    expect(appArgsSurchargeFee(1000, [4112, 4108])).toBe(413)
-  })
 })
 
 describe('resource sizing helpers', () => {
-  // Tests for the fee pool and resource sizing helpers (Python private helpers, reference values).
-  test('app call fixed sizes', () => {
-    // Aggregate encoded size of the non-payload arguments (method selector and payload length prefix included).
-    expect(ARC89_CREATE_METADATA_FIXED_SIZE).toBe(18)
-    expect(ARC89_EXTRA_PAYLOAD_FIXED_SIZE).toBe(14)
-    expect(ARC89_REPLACE_METADATA_SLICE_FIXED_SIZE).toBe(16)
-  })
-
+  // Tests for the resource sizing helpers (Python private helpers, reference values).
   test('box io extra resources', () => {
     // The head call covers 7 box references (one slot is spent on the asset), every other app call 8.
     expect(boxIoExtraResources(0)).toBe(0)
@@ -319,16 +298,6 @@ describe('resource sizing helpers', () => {
     expect(boxIoExtraResources(MAX_BOX_SIZE, 1)).toBe(1)
     expect(boxIoExtraResources(MAX_BOX_SIZE, 2)).toBe(0)
     expect(boxIoExtraResources(MAX_BOX_SIZE, 7)).toBe(0)
-  })
-
-  test('hash budget txns', () => {
-    // Metadata Hash opcode budget: the first inner transaction at two pages, then one every five pages.
-    expect([0, 1, 2, 6, 7, 11, 12, MAX_PAGES].map((pages) => hashBudgetTxns(pages))).toEqual([0, 0, 1, 1, 2, 2, 3, 7])
-  })
-
-  test('tail budget txns', () => {
-    // Opcode budget reserved by the head call for the calls after it (none without trailing calls).
-    expect([0, 1, 4, 5, 9, 10, 14].map((calls) => tailBudgetTxns(calls))).toEqual([0, 1, 1, 2, 2, 3, 4])
   })
 })
 
@@ -489,8 +458,7 @@ describe('send group helper simulate', () => {
     })
 
     expect(simulateResult).toBeDefined()
-    // arc89_create_metadata + the extra_resources call appended for non-empty metadata
-    expect(simulateResult.returns).toHaveLength(2)
+    expect(simulateResult.returns).toHaveLength(1)
 
     // Example of inspecting a return value from simulate
     const mbrDelta = parseMbrDelta(simulateResult.returns[0])
@@ -1193,7 +1161,7 @@ describe('write single transaction simulation', () => {
 // ================================================================
 
 describe('group builder methods', () => {
-  // Builder tests also assert the group composition and the pooled fee (Python v1.0.0 reference values).
+  // Builder tests also assert the group composition and the pooled fee (the one simulate reports).
   let assetManager: AddressWithSigners
   let writer: AsaMetadataRegistryWrite
   let minFee: number
@@ -1217,8 +1185,8 @@ describe('group builder methods', () => {
       const metadata = buildEmptyMetadata(assetId)
       const composer = await writer.buildCreateMetadataGroup({ assetManager, metadata })
       expect(composer).toBeDefined()
-      // MBR payment + head call, no opcode budget nor extra resources for empty metadata
-      await expectGroup(composer, { txns: [PAY, CREATE], feePool: 2 * minFee })
+      // MBR payment + head call
+      await expectGroup(composer, { txns: [PAY, CREATE] })
     })
 
     test('build create short metadata', async () => {
@@ -1226,8 +1194,7 @@ describe('group builder methods', () => {
       const metadata = buildShortMetadata(assetId)
       const composer = await writer.buildCreateMetadataGroup({ assetManager, metadata })
       expect(composer).toBeDefined()
-      // + the extra_resources call appended for non-empty metadata, opcode budget in the fee pool
-      await expectGroup(composer, { txns: [PAY, CREATE, EXTRA_RESOURCES], feePool: 4 * minFee })
+      await expectGroup(composer, { txns: [PAY, CREATE] })
     })
 
     test('build create with custom options', async () => {
@@ -1236,7 +1203,7 @@ describe('group builder methods', () => {
       const options: WriteOptions = { ...writeOptionsDefault, extraResources: 2, feePaddingTxns: 1 }
       const composer = await writer.buildCreateMetadataGroup({ assetManager, metadata, options })
       expect(composer).toBeDefined()
-      await expectGroup(composer, { txns: [PAY, CREATE, ...repeat(3, EXTRA_RESOURCES)], feePool: 7 * minFee })
+      await expectGroup(composer, { txns: [PAY, CREATE, ...repeat(2, EXTRA_RESOURCES)], feePadding: minFee })
     })
 
     test('build create large metadata', async () => {
@@ -1244,13 +1211,8 @@ describe('group builder methods', () => {
       const metadata = buildMaxedMetadata(assetId)
       const composer = await writer.buildCreateMetadataGroup({ assetManager, metadata })
       expect(composer).toBeDefined()
-      // 8 payload chunks (4,094 bytes, the last one 4,059), opcode budget (ARC-89 native Asset URL check
-      // included) and the app args surcharge (arguments above 2,048 bytes)
-      const surcharge = appArgsSurchargeFee(minFee, [4112, ...repeat(6, 4108), 4073])
-      await expectGroup(composer, {
-        txns: [PAY, CREATE, ...repeat(7, EXTRA_PAYLOAD), EXTRA_RESOURCES],
-        feePool: 13 * minFee + surcharge,
-      })
+      // 8 payload chunks (4,094 bytes, the last one 4,059)
+      await expectGroup(composer, { txns: [PAY, CREATE, ...repeat(7, EXTRA_PAYLOAD)] })
     })
   })
 
@@ -1282,8 +1244,7 @@ describe('group builder methods', () => {
         assumeCurrentSize: mutableShortMetadata.size,
       })
       expect(composer).toBeDefined()
-      // Head call + MBR refund inner payment
-      await expectGroup(composer, { txns: [REPLACE], feePool: 2 * minFee })
+      await expectGroup(composer, { txns: [REPLACE] })
     })
 
     test('build replace larger metadata', async () => {
@@ -1300,7 +1261,7 @@ describe('group builder methods', () => {
         assumeCurrentSize: mutableShortMetadata.size,
       })
       expect(composer).toBeDefined()
-      await expectGroup(composer, { txns: [PAY, REPLACE_LARGER, EXTRA_RESOURCES], feePool: 5 * minFee })
+      await expectGroup(composer, { txns: [PAY, REPLACE_LARGER] })
     })
 
     test('build replace auto detect size', async () => {
@@ -1313,7 +1274,7 @@ describe('group builder methods', () => {
       // Don't pass assumeCurrentSize, should fetch from chain
       const composer = await writer.buildReplaceMetadataGroup({ assetManager, metadata: newMetadata })
       expect(composer).toBeDefined()
-      await expectGroup(composer, { txns: [REPLACE, EXTRA_RESOURCES], feePool: 5 * minFee })
+      await expectGroup(composer, { txns: [REPLACE] })
     })
 
     test('build replace with options', async () => {
@@ -1331,7 +1292,7 @@ describe('group builder methods', () => {
         options,
       })
       expect(composer).toBeDefined()
-      await expectGroup(composer, { txns: [REPLACE, ...repeat(3, EXTRA_RESOURCES)], feePool: 8 * minFee })
+      await expectGroup(composer, { txns: [REPLACE, ...repeat(2, EXTRA_RESOURCES)], feePadding: minFee })
     })
   })
 
@@ -1353,7 +1314,7 @@ describe('group builder methods', () => {
         payload: encode('slice'),
       })
       expect(composer).toBeDefined()
-      await expectGroup(composer, { txns: [REPLACE_SLICE], feePool: minFee })
+      await expectGroup(composer, { txns: [REPLACE_SLICE] })
     })
 
     test('build slice large payload', async () => {
@@ -1361,22 +1322,10 @@ describe('group builder methods', () => {
       const params = await writer['getParams']()
       // Create payload larger than replacePayloadMaxSize
       const largePayload = new Uint8Array(params.replacePayloadMaxSize * 2 + 100).fill(0x78)
-      const composer = await writer.buildReplaceMetadataSliceGroup({
-        assetManager,
-        assetId,
-        offset: 10,
-        payload: largePayload,
-      })
-      expect(composer).toBeDefined()
-      // Every slice call recomputes the Metadata Hash: its opcode budget is pooled once per slice call
-      const surcharge = appArgsSurchargeFee(minFee, [4110, 4110, 116])
-      const txns = await expectGroup(composer, { txns: repeat(3, REPLACE_SLICE), feePool: 6 * minFee + surcharge })
-      // Each chunk is written at its own offset
-      const offsets = txns.map((txn) => {
-        const offset = txn.applicationCall!.appArgs[2]!
-        return (offset[0]! << 8) | offset[1]!
-      })
-      expect(offsets).toEqual([10, 10 + params.replacePayloadMaxSize, 10 + 2 * params.replacePayloadMaxSize])
+      // The fee probe simulates the group: the payload exceeds the Metadata size
+      await expect(
+        writer.buildReplaceMetadataSliceGroup({ assetManager, assetId, offset: 10, payload: largePayload }),
+      ).rejects.toThrow(/exceedsMetadataSize/)
     })
 
     test('build slice with options', async () => {
@@ -1390,7 +1339,7 @@ describe('group builder methods', () => {
         options,
       })
       expect(composer).toBeDefined()
-      await expectGroup(composer, { txns: [REPLACE_SLICE, ...repeat(3, EXTRA_RESOURCES)], feePool: 5 * minFee })
+      await expectGroup(composer, { txns: [REPLACE_SLICE, ...repeat(3, EXTRA_RESOURCES)] })
     })
   })
 
@@ -1407,8 +1356,7 @@ describe('group builder methods', () => {
       // Test building delete group.
       const composer = await writer.buildDeleteMetadataGroup({ assetManager, assetId })
       expect(composer).toBeDefined()
-      // Head call + MBR refund inner payment
-      await expectGroup(composer, { txns: [DELETE], feePool: 2 * minFee })
+      await expectGroup(composer, { txns: [DELETE] })
     })
 
     test('build delete with options', async () => {
@@ -1416,7 +1364,7 @@ describe('group builder methods', () => {
       const options: WriteOptions = { ...writeOptionsDefault, extraResources: 1, feePaddingTxns: 2 }
       const composer = await writer.buildDeleteMetadataGroup({ assetManager, assetId, options })
       expect(composer).toBeDefined()
-      await expectGroup(composer, { txns: [DELETE, EXTRA_RESOURCES], feePool: 5 * minFee })
+      await expectGroup(composer, { txns: [DELETE, EXTRA_RESOURCES], feePadding: 2 * minFee })
     })
   })
 })
@@ -1700,17 +1648,15 @@ describe('high-level replace methods', () => {
 // ================================================================
 
 describe('box resources sizing', () => {
-  // TS-only: writes touching a maxed metadata box size the Box I/O (extra resources calls) and the
-  // Metadata Hash opcode budget on the current box (Python v1.0.0 `_box_resources`).
+  // TS-only: writes touching a maxed metadata box size the Box I/O (extra resources calls) on the
+  // current box (Python `_box_extra_resources`).
   let assetManager: AddressWithSigners
   let writer: AsaMetadataRegistryWrite
-  let minFee: number
   let assetId: bigint
 
   beforeAll(async () => {
     writer = new AsaMetadataRegistryWrite({ client })
     assetManager = await createFundedAccount(fixture)
-    minFee = Number((await algorand.getSuggestedParams()).minFee)
   })
 
   beforeEach(async () => {
@@ -1740,8 +1686,8 @@ describe('box resources sizing', () => {
     const payload = encode('patch')
     const offset = MAX_METADATA_SIZE - payload.length
     const composer = await writer.buildReplaceMetadataSliceGroup({ assetManager, assetId, offset, payload })
-    // 2 extra resources calls for the Box I/O, the Metadata Hash recomputed over 33 pages (7 + 1 tail budget txns)
-    await expectGroup(composer, { txns: [REPLACE_SLICE, ...repeat(2, EXTRA_RESOURCES)], feePool: 11 * minFee })
+    // 2 extra resources calls for the Box I/O
+    await expectGroup(composer, { txns: [REPLACE_SLICE, ...repeat(2, EXTRA_RESOURCES)] })
 
     // Raw (unvalidated) slice write: the maxed Metadata is not JSON
     await writer.replaceMetadataSlice({ assetManager, assetId, offset, payload, validate: false })
@@ -1749,10 +1695,24 @@ describe('box resources sizing', () => {
     expect(box.body.rawBytes.slice(offset)).toEqual(payload)
   })
 
+  test('multi-call slice on maxed metadata', async () => {
+    const params = await writer['getParams']()
+    const payload = new Uint8Array(params.replacePayloadMaxSize * 2 + 100).fill(0x78)
+    const composer = await writer.buildReplaceMetadataSliceGroup({ assetManager, assetId, offset: 10, payload })
+    // The slice calls already carry the box references for the Box I/O
+    const txns = await expectGroup(composer, { txns: repeat(3, REPLACE_SLICE) })
+    // Each chunk is written at its own offset
+    const offsets = txns.map((txn) => {
+      const offset = txn.applicationCall!.appArgs[2]!
+      return (offset[0]! << 8) | offset[1]!
+    })
+    expect(offsets).toEqual([10, 10 + params.replacePayloadMaxSize, 10 + 2 * params.replacePayloadMaxSize])
+  })
+
   test('delete maxed metadata', async () => {
     const composer = await writer.buildDeleteMetadataGroup({ assetManager, assetId })
-    // Head call + MBR refund inner payment + 2 extra resources calls for the Box I/O
-    await expectGroup(composer, { txns: [DELETE, ...repeat(2, EXTRA_RESOURCES)], feePool: 4 * minFee })
+    // 2 extra resources calls for the Box I/O
+    await expectGroup(composer, { txns: [DELETE, ...repeat(2, EXTRA_RESOURCES)] })
 
     const mbrDelta = await writer.deleteMetadata({ assetManager, assetId })
     expect(mbrDelta.isNegative).toBe(true)
