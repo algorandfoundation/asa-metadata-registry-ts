@@ -369,10 +369,13 @@ describe('arc90 compliance', () => {
     expect(result2).toEqual(new Arc90Compliance([])) // invalid
   })
 
-  test('parse single digit zero valid', () => {
-    // Test parsing single digit 0 (valid).
-    const result = Arc90Compliance.parse('#arc0')
-    expect(result).toEqual(new Arc90Compliance([0]))
+  test.each(['#arc0', '#arc0+3', '#arc3+0'])('parse arc0 invalid (%s)', (fragment) => {
+    // ARC-0 is not a compliance entry: the fragment is ignored.
+    expect(Arc90Compliance.parse(fragment)).toEqual(new Arc90Compliance([]))
+  })
+
+  test('to fragment rejects arc0', () => {
+    expect(() => new Arc90Compliance([0, 89]).toFragment()).toThrow(/ARC-0/)
   })
 
   test('parse without arc prefix invalid', () => {
@@ -514,6 +517,22 @@ describe('arc90 uri', () => {
     const parsed = Arc90Uri.parse(uri)
 
     expect(parsed.compliance).toEqual(new Arc90Compliance([89, 90]))
+  })
+
+  test('scheme is case insensitive', () => {
+    expect(Arc90Uri.parse('ALGORAND://app/1?box=AAAAAAAAMDk').appId).toBe(1n)
+  })
+
+  test.each([
+    'algorand://net:testnet/app/778764613\n?box=AAAAAAAAMDk',
+    'algorand://net:testnet\n/app/778764613?box=AAAAAAAAMDk',
+    `algorand://app/${'1'.repeat(5000)}?box=AAAAAAAAMDk`,
+  ])('uri grammar rejects %#', (uri) => {
+    expect(() => Arc90Uri.parse(uri)).toThrow(InvalidArc90UriError)
+  })
+
+  test('trailing newline fragment is ignored', () => {
+    expect(Arc90Uri.parse('algorand://app/1?box=AAAAAAAAMDk#arc3\n').compliance.arcs).toEqual([])
   })
 
   test('parse invalid scheme throws', () => {

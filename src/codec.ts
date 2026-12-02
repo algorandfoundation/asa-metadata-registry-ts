@@ -24,7 +24,7 @@ const ARC90_APP_PATH_STR = textDecoder.decode(constants.ARC90_URI_APP_PATH) // "
 const ARC90_BOX_QUERY_STR = textDecoder.decode(constants.ARC90_URI_BOX_QUERY) // "?box="
 const ARC90_BOX_QUERY_NAME_STR = textDecoder.decode(constants.ARC90_URI_BOX_QUERY_NAME) // "box"
 
-const FRAGMENT_RE = /^arc(0|[1-9][0-9]*)(\+(0|[1-9][0-9]*))*$/
+const FRAGMENT_RE = /^arc[1-9][0-9]*(\+[1-9][0-9]*)*$/
 const NETAUTH_RE = /^(net:[A-Za-z0-9._-]+|gh:[A-Za-z0-9_-]+)$/
 const APP_ID_RE = /^(0|[1-9][0-9]*)$/
 const BOX_VALUE_RE = /^[A-Za-z0-9_-]*$/
@@ -109,7 +109,7 @@ export const b64UrlDecode = (dataB64Url: string): Uint8Array => {
 }
 
 /**
- * The ARC-90 compliance fragment '#arc<A>+<B>+...': unpadded decimal ARC numbers in
+ * The ARC-90 compliance fragment '#arc<A>+<B>+...': unpadded decimal ARC numbers (from 1) in
  * strictly ascending order, 'arc' literal on the first entry only, ARC-3 sole entry.
  * Non-compliant fragments parse as empty (ignored), as ARC-90 requires.
  */
@@ -139,6 +139,7 @@ export class Arc90Compliance {
   toFragment(): string | null {
     if (!this.arcs.length) return null
     const arcs = [...new Set(this.arcs)].sort((a, b) => a - b)
+    if (arcs[0]! < 1) throw new Error('ARC-0 is not a valid compliance entry')
     if (arcs.includes(3) && arcs.length > 1) {
       throw new Error('ARC-3 must be the sole entry in compliance fragment')
     }
@@ -216,7 +217,8 @@ export class Arc90Uri {
    * (partial URI) or the canonical unpadded base64url of the 8-byte Asset ID.
    */
   static parse(uri: string): Arc90Uri {
-    if (!uri.startsWith(ARC90_SCHEME_STR)) {
+    // ARC-90: the scheme is case-insensitive
+    if (uri.slice(0, ARC90_SCHEME_STR.length).toLowerCase() !== ARC90_SCHEME_STR) {
       throw new InvalidArc90UriError(`Not an ${ARC90_SCHEME_STR} URI`)
     }
     let rest = uri.slice(ARC90_SCHEME_STR.length)
