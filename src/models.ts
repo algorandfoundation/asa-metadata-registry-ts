@@ -15,7 +15,7 @@ import {
   isPlainObject,
   validateArc3Properties,
   validateArc3Schema,
-  validateArc20Arc62RequireArc3,
+  validateFlagProperties,
 } from './validation.js'
 import { asBigInt, asNumber, asUint8, MAX_UINT8 } from './internal/numbers.js'
 import { bytesEqual, toBytes, uint64ToBytesBE } from './internal/bytes.js'
@@ -997,16 +997,10 @@ export class AssetMetadata {
     }
 
     // Flags provided: validate consistency
-    validateArc20Arc62RequireArc3({
-      revArc20: args.flags.reversible.arc20,
-      revArc62: args.flags.reversible.arc62,
-      irrArc3: args.flags.irreversible.arc3,
-    })
     if (!args.flags.irreversible.arc3) {
       throw new MetadataArc3Error('ARC3 metadata flag is not set')
     }
-    if (args.flags.reversible.arc20) validateArc3Properties(args.jsonObj, 'arc-20')
-    if (args.flags.reversible.arc62) validateArc3Properties(args.jsonObj, 'arc-62')
+    validateFlagProperties(args.jsonObj, args.flags)
     return args.flags
   }
 
@@ -1039,6 +1033,7 @@ export class AssetMetadata {
       })
     } else {
       finalFlags = args.flags ?? MetadataFlags.empty()
+      validateFlagProperties(args.jsonObj, finalFlags)
     }
 
     return new AssetMetadata({
@@ -1094,6 +1089,8 @@ export class AssetMetadata {
           jsonObj: obj,
           flags: args.flags ?? null,
         })
+      } else {
+        validateFlagProperties(obj, finalFlags)
       }
     }
 

@@ -730,10 +730,10 @@ describe('high-level send methods', () => {
     })
 
     test.each([
-      { id: 'arc20', revFlag: new ReversibleFlags({ arc20: true }) },
-      { id: 'arc62', revFlag: new ReversibleFlags({ arc62: true }) },
-    ])('no arc3 flag skips validation ($id)', async ({ revFlag }) => {
-      // Test that arc20/arc62 reversible flags without arc3 flag skip properties validation.
+      { id: 'arc20', revFlag: new ReversibleFlags({ arc20: true }), key: 'arc-20' },
+      { id: 'arc62', revFlag: new ReversibleFlags({ arc62: true }), key: 'arc-62' },
+    ])('no arc3 flag creates metadata ($id)', async ({ revFlag, key }) => {
+      // Test that arc20/arc62 reversible flags do not need the arc3 flag.
       // ARC-20 still requires the ASA-level conditions (DefaultFrozen, Clawback)
       const assetId = await createArc3TestAsa({
         assetManager,
@@ -742,7 +742,7 @@ describe('high-level send methods', () => {
       })
       const metadata = AssetMetadata.fromJson({
         assetId,
-        jsonObj: createArc3Payload({ name: 'ARC3 Compliant Test', properties: {} }),
+        jsonObj: { properties: { [key]: { 'application-id': 123456 } } },
         flags: new MetadataFlags({
           reversible: revFlag,
           irreversible: new IrreversibleFlags({ arc3: false }),
@@ -889,20 +889,30 @@ describe('high-level send methods', () => {
       await writer.setReversibleFlag({
         assetManager,
         assetId,
-        flagIndex: flags.REV_FLG_ARC62,
+        flagIndex: flags.REV_FLG_NTT,
         value: true,
       })
-      expect((await getMetadataBox(assetId)).header.isArc62CirculatingSupply).toBe(true)
+      expect((await getMetadataBox(assetId)).header.isNttCrossChain).toBe(true)
 
       // Then set to false
       await writer.setReversibleFlag({
         assetManager,
         assetId,
-        flagIndex: flags.REV_FLG_ARC62,
+        flagIndex: flags.REV_FLG_NTT,
         value: false,
       })
       const updated = await getMetadataBox(assetId)
-      expect(updated.header.isArc62CirculatingSupply).toBe(false)
+      expect(updated.header.isNttCrossChain).toBe(false)
+    })
+
+    test('fail invalid properties without arc3', async () => {
+      // Test that missing properties raise InvalidArc3PropertiesError also without arc3.
+      const assetId = await createArc89Asa({ assetManager, appClient: client })
+      await uploadMetadata({ writer, assetManager, appClient: client, metadata: buildShortMetadata(assetId) })
+
+      await expect(
+        writer.setReversibleFlag({ assetManager, assetId, flagIndex: flags.REV_FLG_ARC62, value: true }),
+      ).rejects.toThrow(InvalidArc3PropertiesError)
     })
 
     test.each([
@@ -1084,7 +1094,10 @@ describe('high-level send methods', () => {
     test('create set flags workflow', async () => {
       // Test create -> set flags workflow.
       const assetId = await createArc89Asa({ assetManager, appClient: client })
-      const metadata = AssetMetadata.fromJson({ assetId, jsonObj: { name: 'Test flags' } })
+      const metadata = AssetMetadata.fromJson({
+        assetId,
+        jsonObj: { name: 'Test flags', properties: { 'arc-62': { 'application-id': 123456 } } },
+      })
 
       // Create
       await writer.createMetadata({ assetManager, metadata })

@@ -621,7 +621,7 @@ export class AsaMetadataRegistryWrite {
 
     if (args.value && args.flagIndex in ARC3_PROPERTIES_FLAG_TO_KEY) {
       const box = await parseMetadataBox(this.client, args.assetId)
-      if (box !== null && box.header.flags.irreversible.arc3) {
+      if (box !== null) {
         validateArc3Properties(box.body.json, ARC3_PROPERTIES_FLAG_TO_KEY[args.flagIndex]!)
       }
     }

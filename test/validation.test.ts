@@ -7,8 +7,11 @@
 import { describe, expect, test } from 'vitest'
 import {
   InvalidArc3PropertiesError,
+  IrreversibleFlags,
   MetadataArc3Error,
   MetadataEncodingError,
+  MetadataFlags,
+  ReversibleFlags,
   validation,
 } from '@algorandfoundation/asa-metadata-registry-sdk'
 
@@ -20,7 +23,7 @@ const {
   validateArc3Properties,
   validateArc3Schema,
   validateArc3Values,
-  validateArc20Arc62RequireArc3,
+  validateFlagProperties,
 } = validation
 
 const utf8 = (s: string): Uint8Array => new TextEncoder().encode(s)
@@ -154,23 +157,18 @@ describe('is arc3 metadata', () => {
   })
 })
 
-describe('validate arc20 arc62 require arc3', () => {
-  test('allows when no arc20 no arc62', () => {
-    validateArc20Arc62RequireArc3({ revArc20: false, revArc62: false, irrArc3: false }) // should not throw
+describe('validate flag properties', () => {
+  test('no flags skips validation', () => {
+    validateFlagProperties({}, MetadataFlags.empty()) // should not throw
   })
 
-  test('allows when arc3 true', () => {
-    validateArc20Arc62RequireArc3({ revArc20: true, revArc62: false, irrArc3: true })
-    validateArc20Arc62RequireArc3({ revArc20: false, revArc62: true, irrArc3: true })
-  })
-
-  test('rejects when arc20 or arc62 without arc3', () => {
-    const arc20Only = { revArc20: true, revArc62: false, irrArc3: false }
-    const arc62Only = { revArc20: false, revArc62: true, irrArc3: false }
-    expect(() => validateArc20Arc62RequireArc3(arc20Only)).toThrow(MetadataArc3Error)
-    expect(() => validateArc20Arc62RequireArc3(arc20Only)).toThrow(/require ARC-3/)
-    expect(() => validateArc20Arc62RequireArc3(arc62Only)).toThrow(MetadataArc3Error)
-    expect(() => validateArc20Arc62RequireArc3(arc62Only)).toThrow(/require ARC-3/)
+  test.each(['arc-20', 'arc-62'] as const)('declared flag validates properties (%s)', (key) => {
+    const flags = new MetadataFlags({
+      reversible: new ReversibleFlags({ arc20: key === 'arc-20', arc62: key === 'arc-62' }),
+      irreversible: IrreversibleFlags.empty(),
+    })
+    validateFlagProperties({ properties: { [key]: { 'application-id': 1 } } }, flags) // should not throw
+    expect(() => validateFlagProperties({}, flags)).toThrow(InvalidArc3PropertiesError)
   })
 })
 

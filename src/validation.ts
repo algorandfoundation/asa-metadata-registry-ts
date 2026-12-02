@@ -8,6 +8,7 @@ import { MetadataArc3Error, MetadataEncodingError, InvalidArc3PropertiesError } 
 import { REV_FLG_ARC20, REV_FLG_ARC62 } from './flags.js'
 import { ARC3_PROPERTIES_KEY_ARC20, ARC3_PROPERTIES_KEY_ARC62, ARC3_PROPERTIES_KEYS } from './constants.js'
 import { jsonIntegerMember, parseJsonStrict, stringifyJsonStrict } from './internal/json.js'
+import type { MetadataFlags } from './models.js'
 
 const UTF8_BOM = new Uint8Array([0xef, 0xbb, 0xbf])
 
@@ -236,21 +237,6 @@ export const ARC3_PROPERTIES_FLAG_TO_KEY: Partial<Record<number, Arc3PropertiesK
 }
 
 /**
- * Enforce: if metadata is declared ARC-20 and/or ARC-62, then it must be ARC-3.
- *
- * Raises `MetadataArc3Error` if ARC-20 or ARC-62 is set without ARC-3.
- */
-export const validateArc20Arc62RequireArc3 = (args: {
-  revArc20: boolean
-  revArc62: boolean
-  irrArc3: boolean
-}): void => {
-  if ((args.revArc20 || args.revArc62) && !args.irrArc3) {
-    throw new MetadataArc3Error('ARC-20 and ARC-62 require ARC-3 metadata')
-  }
-}
-
-/**
  * Validate that ARC-3 metadata `body` has a valid `arcKey` entry in properties.
  *
  * Per ARC-20 and ARC-62, the value must be an object with an "application-id" key
@@ -273,4 +259,14 @@ export const validateArc3Properties = (body: Record<string, unknown>, arcKey: Ar
   if (appId === undefined || appId <= 0n || appId > MAX_UINT64) {
     throw new InvalidArc3PropertiesError(`properties['${arcKey}']['application-id'] must be a positive uint64`)
   }
+}
+
+/**
+ * Validate the `properties` entry of each declared ARC-20/ARC-62 flag.
+ *
+ * Raises `InvalidArc3PropertiesError` if validation fails.
+ */
+export const validateFlagProperties = (body: Record<string, unknown>, flags: MetadataFlags): void => {
+  if (flags.reversible.arc20) validateArc3Properties(body, ARC3_PROPERTIES_KEY_ARC20)
+  if (flags.reversible.arc62) validateArc3Properties(body, ARC3_PROPERTIES_KEY_ARC62)
 }
