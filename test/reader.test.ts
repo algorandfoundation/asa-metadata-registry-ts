@@ -59,6 +59,7 @@ import {
   getDefaultRegistryParams,
 } from '@algorandfoundation/asa-metadata-registry-sdk'
 import type { AsaMetadataRegistryClient } from '@/generated'
+import { b64DecodeAvm } from '@/internal/base64'
 import { concatBytes } from '@/internal/bytes'
 
 // ================================================================
@@ -199,10 +200,12 @@ const assetModel = (assetId: bigint | number, params: AssetParamsFields | null) 
 /** Helper to mock algod box response (for any registry and box name). */
 const mockBoxResponse = (value: Uint8Array) => {
   algod.getApplicationBoxByName.mockImplementation((_appId, name) => resolvedRequest(boxModel(name, value)))
+  // The contract-equivalent BOX getters require the ASA to exist
+  mockAssetInfo({})
 }
 
 /** Helper to mock algod ASA response. */
-const mockAssetInfo = (params: AssetParamsFields | null) => {
+function mockAssetInfo(params: AssetParamsFields | null) {
   algod.getAssetByID.mockImplementation((assetId) => resolvedRequest(assetModel(assetId, params)))
 }
 
@@ -1581,6 +1584,27 @@ describe('drift retries', () => {
 // TS-only: Box Reader Strictness Tests
 // ================================================================
 
+describe('base64 as the AVM', () => {
+  // The BOX base64 getter decodes as the AVM `base64_decode`: padding all or none, CR/LF ignored.
+  test.each([
+    ['AQ==', false, [0x01]],
+    ['AQ', false, [0x01]],
+    ['AQID\nBAUG', false, [1, 2, 3, 4, 5, 6]],
+    ['f_________8', true, [0x7f, ...Array<number>(7).fill(0xff)]],
+  ] as const)('accepts %j', (value, url, expected) => {
+    expect(b64DecodeAvm(value, url)).toEqual(new Uint8Array(expected))
+  })
+
+  test.each([
+    ['AR==', false],
+    ['AQ===', true],
+    ['AQ=', false],
+    ['f/////////8', true],
+  ] as const)('rejects %j', (value, url) => {
+    expect(() => b64DecodeAvm(value, url)).toThrow(Error)
+  })
+})
+
 describe('box reader strictness', () => {
   // The BOX getters fail like their AVM counterparts.
   let reader: AsaMetadataRegistryRead
@@ -1595,6 +1619,15 @@ describe('box reader strictness', () => {
 
     const result = await reader.arc89CheckMetadataExists({ assetId: 456, source: MetadataSource.BOX })
     expect([result.asaExists, result.metadataExists]).toEqual([false, false])
+  })
+
+  test('box getter requires the asa', async () => {
+    algod.getAssetByID.mockImplementation(() => rejectedRequest(new Error('asset does not exist')))
+
+    await expect(reader.arc89GetMetadataHeader({ assetId: 2, source: MetadataSource.BOX })).rejects.toThrow(
+      AsaNotFoundError,
+    )
+    expect(algod.getApplicationBoxByName).not.toHaveBeenCalled()
   })
 
   test('check metadata exists propagates other algod errors', async () => {
