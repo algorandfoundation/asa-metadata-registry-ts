@@ -217,6 +217,7 @@ describe('write options', () => {
     // Test default WriteOptions values.
     expect(writeOptionsDefault.extraResources).toBe(0)
     expect(writeOptionsDefault.feePaddingTxns).toBe(0)
+    expect(writeOptionsDefault.feePool).toBeUndefined()
     expect(writeOptionsDefault.coverAppCallInnerTransactionFees).toBe(true)
     expect(writeOptionsDefault.populateAppCallResources).toBe(true)
   })
@@ -229,7 +230,7 @@ describe('write options', () => {
     }).toThrow(TypeError)
   })
 
-  test.each(['extraResources', 'feePaddingTxns'] as const)('negative %s is rejected', async (field) => {
+  test.each(['extraResources', 'feePaddingTxns', 'feePool'] as const)('negative %s is rejected', async (field) => {
     // Like Python's WriteOptions: rejected before anything is built.
     const writer = new AsaMetadataRegistryWrite({ client: mockClient })
     const options: WriteOptions = { ...writeOptionsDefault, [field]: -1 }
@@ -1113,6 +1114,19 @@ describe('high-level send methods', () => {
       const metadata = AssetMetadata.fromJson({ assetId, jsonObj: { name: 'Large Fee Pad' } })
       const mbrDelta = await writer.createMetadata({ assetManager, metadata, options })
       expect(mbrDelta).toBeInstanceOf(MbrDelta)
+    })
+
+    test('build with fee pool skips the probe', async () => {
+      // An explicit fee pool is used as is, with no simulate of the group.
+      const assetId = await createArc89Asa({ assetManager, appClient: client })
+      const options: WriteOptions = { ...writeOptionsDefault, feePool: 12_345 }
+      const metadata = AssetMetadata.fromJson({ assetId, jsonObj: { name: 'Fee Pool' } })
+      const sized = vi.spyOn(writer as never, 'minFee')
+      const composer = await writer.buildCreateMetadataGroup({ assetManager, metadata, options })
+      expect(sized).not.toHaveBeenCalled()
+      sized.mockRestore()
+      const { transactions } = await (await composer.composer()).buildTransactions()
+      expect(transactions.reduce((sum, txn) => sum + txn.fee, 0n)).toBe(12_345n)
     })
 
     test('create with extra resources', async () => {

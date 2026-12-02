@@ -112,6 +112,6 @@ symbols, with async adaptations where needed.
   `RegistryParameters`, `MbrDelta`), but the SDK still provides its own domain models
   and conversion helpers where the Python SDK does.
 - TS-only conveniences are allowed as long as they don't change the semantics of the ported API.
-- `WriteOptions` is a plain object: negative `extraResources` or `feePaddingTxns` are rejected when a write reads
+- `WriteOptions` is a plain object: negative `extraResources`, `feePaddingTxns` or `feePool` are rejected when a write reads
   them, not at construction.
 - A JS-built `-0` is integer zero: only a decoded `-0` literal is a non-integer, as in Python.

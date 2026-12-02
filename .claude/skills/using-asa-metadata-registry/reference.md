@@ -90,9 +90,9 @@ await AsaMetadataRegistryWrite.sendGroup({ composer, simulate: { ...DEFAULT_SIMU
 await AsaMetadataRegistryWrite.sendGroup({ composer }) // send
 ```
 
-`WriteOptions` (all fields required, so spread `writeOptionsDefault`): `extraResources`, `feePaddingTxns`, `coverAppCallInnerTransactionFees`, `populateAppCallResources`. Negative values throw `RangeError`.
+`WriteOptions` (all fields required, so spread `writeOptionsDefault`): `extraResources`, `feePaddingTxns`, `coverAppCallInnerTransactionFees`, `populateAppCallResources`; `feePool` is optional. Negative values throw `RangeError`.
 
-Every write simulates its group once and pools the fee simulate reports on the first app call; `feePaddingTxns` adds min fees on top. A group that would fail throws when it is built.
+Every write simulates its group once and pools the fee simulate reports on the first app call; `feePaddingTxns` adds min fees on top. A group that would fail throws when it is built. `feePool` (microAlgos) sets the pool as is and skips the simulate, for groups valid only inside a larger group.
 
 ## Migration
 

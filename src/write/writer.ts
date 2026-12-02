@@ -68,6 +68,8 @@ const FEE_PROBE_TXNS = 4 * MAX_GROUP_SIZE // min fees carried by the probing gro
  * - The fee pool is the fee simulate reports for the group (one simulate per build).
  * - `feePaddingTxns` adds extra min-fee units to the fee pool, for what the unsigned probe
  *   cannot see (signature surcharges, state changed before the send).
+ * - `feePool` (microAlgos) sets the fee pool as is and skips the simulate: for groups valid
+ *   only inside a larger group, which the caller sizes.
  * - The groups carry no resource references: with `populateAppCallResources: false` the caller
  *   must add them to the composer.
  * - The MBR payment is built with the group: send it within the validity window.
@@ -75,6 +77,7 @@ const FEE_PROBE_TXNS = 4 * MAX_GROUP_SIZE // min fees carried by the probing gro
 export interface WriteOptions {
   extraResources: number
   feePaddingTxns: number
+  feePool?: number
   coverAppCallInnerTransactionFees: boolean
   populateAppCallResources: boolean
 }
@@ -93,6 +96,7 @@ const resolveOptions = (options?: WriteOptions): WriteOptions => {
   if (opt.extraResources < 0 || opt.feePaddingTxns < 0) {
     throw new RangeError('extraResources and feePaddingTxns must be >= 0')
   }
+  if (opt.feePool !== undefined && opt.feePool < 0) throw new RangeError('feePool must be >= 0')
   return opt
 }
 
@@ -198,6 +202,7 @@ export class AsaMetadataRegistryWrite {
     build: (feePool: number) => Promise<AsaMetadataRegistryComposer<unknown[]>>,
     options: WriteOptions,
   ): Promise<AsaMetadataRegistryComposer<unknown[]>> {
+    if (options.feePool !== undefined) return await build(options.feePool)
     const minFee = await this.minFee()
     const probe = await build(FEE_PROBE_TXNS * minFee)
     const { simulateResponse } = await probe.simulate({ allowUnnamedResources: true, skipSignatures: true })
