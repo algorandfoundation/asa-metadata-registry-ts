@@ -6,7 +6,7 @@
 
 TypeScript SDK for the [ARC-89](https://github.com/algorandfoundation/ARCs/blob/main/ARCs/arc-0089.md) ASA Metadata
 Registry, the singleton Algorand application that stores ASA metadata on-chain. It is a port of the
-[reference Python SDK](https://github.com/algorandfoundation/arc89) v1.0.0 with full feature parity.
+[reference Python SDK](https://github.com/algorandfoundation/arc89) v2.0.0 with full feature parity.
 
 - **Read** metadata straight from the box (one Algod request) or through AVM simulation, so you get exactly what a
   smart contract gets.
@@ -43,7 +43,7 @@ import { AsaMetadataRegistry } from '@algorandfoundation/asa-metadata-registry-s
 const algod = AlgorandClient.testNet().client.algod
 const registry = await AsaMetadataRegistry.forNetwork('testnet', { algod })
 
-const record = await registry.read.getAssetMetadata({ assetId: 772968365n })
+const record = await registry.read.getAssetMetadata({ assetId: 778764630n })
 console.log(record.json) // { name: 'Cusma #2', description: 'Cusma autograph #2', ... }
 ```
 
