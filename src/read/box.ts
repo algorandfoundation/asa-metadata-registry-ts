@@ -40,16 +40,6 @@ const MAX_UINT64 = (1n << 64n) - 1n
 const textEncoder = new TextEncoder()
 const textDecoder = new TextDecoder()
 
-const hasNonFiniteNumber = (value: unknown): boolean => {
-  const stack = [value]
-  while (stack.length > 0) {
-    const v = stack.pop()
-    if (typeof v === 'number' && !Number.isFinite(v)) return true
-    if (v !== null && typeof v === 'object') stack.push(...Object.values(v))
-  }
-  return false
-}
-
 /**
  * Reconstruct ARC-89 getter outputs from box contents (Algod).
  *
@@ -231,9 +221,6 @@ export class AsaMetadataRegistryBoxRead {
       throw new MetadataEncodingError('JSON getters require short Metadata')
     }
     const obj = b.body.json
-    if (hasNonFiniteNumber(obj)) {
-      throw new MetadataEncodingError('JSON getters reject numbers outside the float64 range')
-    }
     if (!Object.prototype.hasOwnProperty.call(obj, args.key)) throw new MetadataKeyError(args.key)
     return { value: obj[args.key], body: b.body }
   }

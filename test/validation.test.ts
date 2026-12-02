@@ -254,6 +254,18 @@ describe('decode metadata json profile', () => {
     expect(() => decodeMetadataJson(utf8('{"a": {"b": 1, "b": 2}}'))).toThrow(/Duplicate/)
   })
 
+  test.each(['1E400', '9'.repeat(400)])('rejects a number out of the double range (%s)', (literal) => {
+    expect(() => decodeMetadataJson(utf8(`{"a":${literal}}`))).toThrow(MetadataEncodingError)
+    expect(() => decodeMetadataJson(utf8(`{"a":${literal}}`))).toThrow(/out of range/)
+  })
+
+  test('signed zero is not an integer', () => {
+    const obj = decodeMetadataJson(utf8('{"decimals":-0}'))
+    expect(() => validateArc3Schema(obj)).toThrow(MetadataArc3Error)
+    expect(() => validateArc3Schema(obj)).toThrow(/'decimals' must be an integer, got float/)
+    validateArc3Schema(decodeMetadataJson(utf8('{"decimals":0}'))) // should not throw
+  })
+
   test.each(['{"x":"\\ud800"}', '{"\\udc00":1}', '{"a":["ok","\\ud800"]}'])('rejects lone surrogates (%s)', (raw) => {
     expect(() => decodeMetadataJson(utf8(raw))).toThrow(MetadataEncodingError)
     expect(() => decodeMetadataJson(utf8(raw))).toThrow(/lone surrogate/)

@@ -1,12 +1,13 @@
 /**
  * Strict JSON helpers that complement `JSON.parse` / `JSON.stringify` where Python's `json`
  * module (as configured by the Python SDK) is stricter: duplicate object names, lone UTF-16
- * surrogates and non-finite numbers are rejected, integer literals are read exactly, and decoded
- * number literals are written back verbatim.
+ * surrogates and numbers that are non-finite or out of the double range are rejected, integer
+ * literals are read exactly, and decoded number literals are written back verbatim.
  */
 
 const LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/
-const INTEGER_LITERAL_RE = /^-?(0|[1-9][0-9]*)$/
+// `-0` is not an integer literal: Python decodes it as `float`, since a JSON Uint64 has no sign
+const INTEGER_LITERAL_RE = /^(0|-?[1-9][0-9]*)$/
 
 /** True if the string contains an unpaired UTF-16 surrogate (only possible via `\uXXXX` escapes). */
 export const hasLoneSurrogate = (s: string): boolean => LONE_SURROGATE_RE.test(s)
@@ -153,7 +154,8 @@ const decodedLiteral = (holder: object, key: string, value: number): string | un
 }
 
 /**
- * Parse a JSON text rejecting duplicate object names (RFC 8259 interoperability).
+ * Parse a JSON text rejecting duplicate object names (RFC 8259 interoperability) and numbers out
+ * of the double range.
  *
  * The source text of number literals is recorded, so {@link jsonIntegerMember} can tell integer
  * literals from numbers with a fraction or exponent, and {@link stringifyJsonStrict} can write
@@ -162,12 +164,16 @@ const decodedLiteral = (holder: object, key: string, value: number): string | un
  * assigned to them (even an equal one); integers beyond 2^53, which JS numbers cannot hold
  * exactly, keep their text while their value is unchanged.
  *
- * @throws {SyntaxError} If the text is not valid JSON or has duplicate object names.
+ * @throws {SyntaxError} If the text is not valid JSON, has duplicate object names or a number out
+ * of the double range.
  * @returns The parsed value and the scan of the source text.
  */
 export const parseJsonStrict = (text: string): { value: unknown; scan: JsonTextScan } => {
   const literals: [holder: object, key: string, source: string, value: number][] = []
   const value: unknown = JSON.parse(text, function (this: object, key: string, v: unknown, context?: ReviverContext) {
+    if (typeof v === 'number' && !Number.isFinite(v)) {
+      throw new SyntaxError(`JSON number '${context?.source ?? String(v)}' is out of range`)
+    }
     if (typeof v === 'number' && context?.source !== undefined && literalMatters(context.source, v)) {
       literals.push([this, key, context.source, v])
     }
@@ -194,7 +200,7 @@ export const parseJsonAllowNonFinite = (text: string): unknown =>
 
 /**
  * Exact integer value of a raw JSON value text, or `undefined` if it is not an integer literal
- * (e.g. a number with a fraction or exponent, which Python decodes as `float`).
+ * (e.g. `-0` or a number with a fraction or exponent, which Python decodes as `float`).
  */
 export const integerLiteralValue = (raw: string): bigint | undefined =>
   INTEGER_LITERAL_RE.test(raw) ? BigInt(raw) : undefined

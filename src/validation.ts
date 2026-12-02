@@ -64,7 +64,8 @@ const decodeMetadataText = (metadata: Uint8Array): string => {
  * Decode ARC-89 metadata bytes into a JS object.
  *
  * ARC-89 requires a UTF-8 JSON *object* (RFC 8259): duplicate object names, lone surrogate
- * escapes and non-finite numbers are rejected. Empty metadata bytes MUST be treated as `{}`.
+ * escapes and numbers that are non-finite or out of the double range are rejected. Empty metadata
+ * bytes MUST be treated as `{}`.
  * Number members written as `-0` or with a fraction or exponent that JS writes differently (e.g.
  * `1.0`, `1e3`) are accessor properties that keep their source text until a value is assigned to
  * them.

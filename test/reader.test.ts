@@ -1721,7 +1721,7 @@ describe('box reader strictness', () => {
       getter: 'string' as const,
       key: 'name',
       error: MetadataEncodingError,
-      message: /JSON getters reject numbers outside the float64 range/,
+      message: /JSON number '-1e400' is out of range/,
     },
     {
       label: 'uint64 value -0',

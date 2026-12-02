@@ -119,12 +119,17 @@ describe('parseJsonStrict', () => {
   test.each(['{"a":NaN}', '{"a":Infinity}', '{"a":-Infinity}', '{"a":1,}', "{'a':1}"])('rejects %s', (text) => {
     expect(() => parseJsonStrict(text)).toThrow(SyntaxError)
   })
+
+  test.each(['1E400', '-1e400', '9'.repeat(400)])('rejects a number out of the double range (%s)', (literal) => {
+    expect(() => parseJsonStrict(`{"a":[${literal}]}`)).toThrow(
+      new SyntaxError(`JSON number '${literal}' is out of range`),
+    )
+  })
 })
 
 describe('integerLiteralValue', () => {
   test.each([
     ['0', 0n],
-    ['-0', 0n],
     ['42', 42n],
     ['18446744073709551615', 18446744073709551615n],
     ['-1', -1n],
@@ -132,7 +137,7 @@ describe('integerLiteralValue', () => {
     expect(integerLiteralValue(raw)).toBe(expected)
   })
 
-  test.each(['1.0', '1e3', '01', 'true', '"1"', '{}', ''])('%s is not an integer literal', (raw) => {
+  test.each(['-0', '1.0', '1e3', '01', 'true', '"1"', '{}', ''])('%s is not an integer literal', (raw) => {
     expect(integerLiteralValue(raw)).toBeUndefined()
   })
 })
@@ -295,13 +300,13 @@ describe('jsonIntegerMember', () => {
   })
 
   test('decoded integer literals are exact', () => {
-    const obj = parseJsonStrict('{"a":18446744073709551615,"b":-0,"c":[7]}').value as Record<string, unknown>
+    const obj = parseJsonStrict('{"a":18446744073709551615,"b":0,"c":[7]}').value as Record<string, unknown>
     expect(jsonIntegerMember(obj, 'a')).toBe(18446744073709551615n)
     expect(jsonIntegerMember(obj, 'b')).toBe(0n)
     expect(jsonIntegerMember(obj['c'] as object, '0')).toBe(7n)
   })
 
-  test.each(['1.0', '1e3', '1.5', 'true', '"1"', 'null'])('decoded %s is not an integer', (literal) => {
+  test.each(['-0', '1.0', '1e3', '1.5', 'true', '"1"', 'null'])('decoded %s is not an integer', (literal) => {
     const obj = parseJsonStrict(`{"a":${literal}}`).value as Record<string, unknown>
     expect(jsonIntegerMember(obj, 'a')).toBeUndefined()
   })
