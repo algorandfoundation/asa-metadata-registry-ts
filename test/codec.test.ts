@@ -315,8 +315,8 @@ describe('base64 encoding', () => {
       expect(b64Decode('+//+AAE=')).toEqual(bytes)
       expect(b64UrlEncode(bytes)).toBe('-__-AAE')
       expect(b64UrlDecode('-__-AAE')).toEqual(bytes)
-      const uri = new Arc90Uri({ netauth: 'net:testnet', appId: 772968354n, boxName: null }).withAssetId(1n).toUri()
-      expect(uri).toBe('algorand://net:testnet/app/772968354?box=AAAAAAAAAAE')
+      const uri = new Arc90Uri({ netauth: 'net:testnet', appId: 778764613n, boxName: null }).withAssetId(1n).toUri()
+      expect(uri).toBe('algorand://net:testnet/app/778764613?box=AAAAAAAAAAE')
       expect(Arc90Uri.parse(uri).assetId).toBe(1n)
     } finally {
       vi.unstubAllGlobals()

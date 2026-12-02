@@ -18,7 +18,7 @@ Registry, the singleton Algorand application that stores ASA metadata on-chain. 
 Built on [AlgoKit Utils](https://github.com/algorandfoundation/algokit-utils-ts) v9 and
 [algosdk](https://github.com/algorand/js-algorand-sdk) v3 (consensus v42 / AVM 13).
 
-The registry is deployed on TestNet (app ID `772968354`). MainNet is not deployed yet, so `forNetwork('mainnet')` throws
+The registry is deployed on TestNet (app ID `778764613`). MainNet is not deployed yet, so `forNetwork('mainnet')` throws
 until it is.
 
 ## Install

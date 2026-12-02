@@ -88,7 +88,7 @@ export const ARC3_PROPERTIES_KEYS = [ARC3_PROPERTIES_KEY_ARC20, ARC3_PROPERTIES_
 //   algorand://<netauth>/app/<app_id>?box=<base64url_box_name>#<fragment>
 //
 // Examples:
-//   - TestNet:  algorand://net:testnet/app/772968354?box=AAAAAAAAAAE#arc89
+//   - TestNet:  algorand://net:testnet/app/778764613?box=AAAAAAAAAAE#arc89
 //   - LocalNet: algorand://net:localnet/app/1002?box=AAAAAAAAA-w#arc3
 //   - MainNet:  algorand://app/123456789?box=AAAAAAAAAAE#arc89
 export const ARC90_URI_SCHEME_NAME = utf8('algorand')
@@ -96,6 +96,7 @@ export const ARC90_URI_APP_PATH_NAME = utf8('app')
 export const ARC90_URI_BOX_QUERY_NAME = utf8('box')
 
 export const ARC90_URI_PATH_SEP = utf8('/')
+export const ARC90_URI_FRAGMENT_SEP = utf8('#')
 
 export const ARC90_URI_SCHEME = concatBytes(ARC90_URI_SCHEME_NAME, utf8('://'))
 export const ARC90_URI_APP_PATH = concatBytes(ARC90_URI_APP_PATH_NAME, ARC90_URI_PATH_SEP)
@@ -108,7 +109,17 @@ export const ARC90_URI_BOX_QUERY = concatBytes(utf8('?'), ARC90_URI_BOX_QUERY_NA
 export const HEADER_HASH_OP_BUDGET = 110 as const
 export const PAGE_HASH_OP_BUDGET = 230 as const
 export const ASA_URL_CHECK_OP_BUDGET = 400 as const
+// Reserved by the head call for each remaining Group txn (>= arc89_extra_payload cost)
 export const GROUP_TAIL_OP_BUDGET_PER_TXN = 150 as const
+// From the entry of a write call to its first budget guard (or to its end)
+export const ENTRY_OP_BUDGET = 250 as const
+// From the last hash guard to the next guard (or to the end of the call), on top of
+// PAGE_HASH_OP_BUDGET (and of HEADER_HASH_OP_BUDGET, if the Metadata is empty)
+export const UPDATE_END_OP_BUDGET = 30 as const
+export const CREATE_END_OP_BUDGET = 160 as const
+export const EMPTY_METADATA_END_OP_BUDGET = 160 as const
+// From the ASA Metadata Hash copy to the next guard (or to the end of the call)
+export const AM_CREATE_END_OP_BUDGET = 250 as const
 
 // (bool,uint64,byte[]), ABI tuple are encoded a head(...) || tail(...)
 export const ARC89_GET_METADATA_RETURN_FIXED_SIZE =
@@ -118,6 +129,7 @@ export const ARC89_GET_METADATA_RETURN_FIXED_SIZE =
 // arc89_extra_payload(asset_id, payload)
 export const ARC89_EXTRA_PAYLOAD_ARG_ASSET_ID = 1 as const
 export const ARC89_EXTRA_PAYLOAD_ARG_PAYLOAD = 2 as const
+export const ARC89_HEAD_CALL_ARG_ASSET_ID = 1 as const
 
 // Pagination
 // Fixed length arguments occupy separate ApplicationArgs entries. They count toward

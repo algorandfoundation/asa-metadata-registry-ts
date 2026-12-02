@@ -282,10 +282,10 @@ export class Arc90Uri {
  * not the box value itself.
  *
  * Example (partial):
- *   algorand://net:testnet/app/772968354?box=#arc89
+ *   algorand://net:testnet/app/778764613?box=#arc89
  *
  * Output (complete):
- *   algorand://net:testnet/app/772968354?box=<base64url(asset_id_bytes)>#arc89
+ *   algorand://net:testnet/app/778764613?box=<base64url(asset_id_bytes)>#arc89
  *
  * @throws {InvalidArc90UriError} If the Asset URL is not an ARC-89 partial URI (non-empty box value).
  */

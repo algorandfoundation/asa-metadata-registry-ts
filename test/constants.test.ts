@@ -18,7 +18,7 @@ describe('constants', () => {
     expect(c.MAX_PAGES).toBeLessThanOrEqual(256)
 
     // Python also asserts these equal the contract's `smart_contracts.constants`; that module is
-    // Python-only, so the TS test pins the ARC-89 v1.0.0 contract values below instead.
+    // Python-only, so the TS test pins the ARC-89 v2.0.0 contract values below instead.
     expect(c.FIRST_PAYLOAD_MAX_SIZE).toBe(4094)
     expect(c.EXTRA_PAYLOAD_MAX_SIZE).toBe(4094)
     expect(c.REPLACE_PAYLOAD_MAX_SIZE).toBe(4094)
@@ -29,12 +29,19 @@ describe('constants', () => {
     expect(c.ARC89_GET_METADATA_RETURN_FIXED_SIZE + c.PAGE_SIZE).toBeLessThanOrEqual(c.MAX_LOG_SIZE)
   })
 
-  test('arc89 v1.0.0 constants (TS-only)', () => {
-    // Opcode budgets and the deletion MBR Delta sentinel (Python SDK v1.0.0 values)
+  test('arc89 v2.0.0 constants (TS-only)', () => {
+    // Opcode budgets and the deletion MBR Delta sentinel (Python SDK v2.0.0 values)
     expect(c.HEADER_HASH_OP_BUDGET).toBe(110)
     expect(c.PAGE_HASH_OP_BUDGET).toBe(230)
     expect(c.ASA_URL_CHECK_OP_BUDGET).toBe(400)
     expect(c.GROUP_TAIL_OP_BUDGET_PER_TXN).toBe(150)
+    expect(c.ENTRY_OP_BUDGET).toBe(250)
+    expect(c.UPDATE_END_OP_BUDGET).toBe(30)
+    expect(c.CREATE_END_OP_BUDGET).toBe(160)
+    expect(c.EMPTY_METADATA_END_OP_BUDGET).toBe(160)
+    expect(c.AM_CREATE_END_OP_BUDGET).toBe(250)
+    expect(c.ARC89_HEAD_CALL_ARG_ASSET_ID).toBe(c.ARC89_EXTRA_PAYLOAD_ARG_ASSET_ID)
+    expect(new TextDecoder().decode(c.ARC90_URI_FRAGMENT_SEP)).toBe('#')
     expect(c.DELETE_METADATA_SIZE).toBe(0xffff)
     expect(c.DELETE_METADATA_SIZE).toBeGreaterThan(c.MAX_METADATA_SIZE) // never a valid size
     // `LAST_MODIFIED_ROUND_*` were renamed `REVISION_*`; the write-call fixed sizes are no longer public
