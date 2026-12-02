@@ -36,6 +36,7 @@ import {
   MetadataBody,
   MetadataDriftError,
   MetadataEncodingError,
+  MetadataHashMismatchError,
   MetadataExistence,
   MetadataFlags,
   MetadataHeader,
@@ -56,6 +57,7 @@ import {
   b64Decode,
   b64UrlEncode,
   bitmasks,
+  computeArc3MetadataHash,
   getDefaultRegistryParams,
 } from '@algorandfoundation/asa-metadata-registry-sdk'
 import type { AsaMetadataRegistryClient } from '@/generated'
@@ -185,7 +187,7 @@ const boxValue = (header: MetadataHeader, metadata: Uint8Array | string): Uint8A
 /** Algod box response (algosdk `modelsv2.Box`). */
 const boxModel = (name: Uint8Array, value: Uint8Array) => new modelsv2.Box({ name, round: 1, value })
 
-type AssetParamsFields = { url?: string; manager?: string }
+type AssetParamsFields = { url?: string; manager?: string; metadataHash?: Uint8Array; nameB64?: Uint8Array }
 
 /** Algod ASA response (algosdk `modelsv2.Asset`); `params: null` omits the Asset Params. */
 const assetModel = (assetId: bigint | number, params: AssetParamsFields | null) =>
@@ -1601,6 +1603,45 @@ describe('drift retries', () => {
 // ================================================================
 // TS-only: Box Reader Strictness Tests
 // ================================================================
+
+describe('get asset metadata verify am', () => {
+  // The registry copies a nonzero ASA `am` unchecked: the reader verifies it.
+  const genuine = '{"name":"Genuine"}'
+
+  const readerFor = (body: string, asaName: string): AsaMetadataRegistryRead => {
+    const am = computeArc3MetadataHash(utf8(genuine))
+    const header = new MetadataHeader({
+      identifiers: bitmasks.MASK_ID_SHORT,
+      flags: new MetadataFlags({
+        reversible: ReversibleFlags.empty(),
+        irreversible: new IrreversibleFlags({ immutable: true }),
+      }),
+      metadataHash: am,
+      revision: 1,
+      deprecatedBy: 0,
+    })
+    mockBoxResponse(boxValue(header, body))
+    mockAssetInfo({ metadataHash: am, nameB64: utf8(asaName) })
+    return new AsaMetadataRegistryRead({ appId: 123, algod: algodReader })
+  }
+
+  test('arc3 asa with another body is rejected', async () => {
+    const reader = readerFor('{"name":"Swapped"}', 'Gold@arc3')
+    await expect(reader.getAssetMetadata({ assetId: 456 })).rejects.toThrow(MetadataHashMismatchError)
+    const record = await reader.getAssetMetadata({ assetId: 456, verifyAm: false })
+    expect(record.json).toEqual({ name: 'Swapped' })
+  })
+
+  test('arc3 asa with genuine body', async () => {
+    const reader = readerFor(genuine, 'Gold@arc3')
+    expect((await reader.getAssetMetadata({ assetId: 456 })).json).toEqual({ name: 'Genuine' })
+  })
+
+  test('unknown convention is not verified', async () => {
+    const reader = readerFor('{"name":"Swapped"}', 'Gold')
+    expect((await reader.getAssetMetadata({ assetId: 456 })).json).toEqual({ name: 'Swapped' })
+  })
+})
 
 describe('base64 as the AVM', () => {
   // The BOX base64 getter decodes as the AVM `base64_decode`: padding all or none, CR/LF ignored.

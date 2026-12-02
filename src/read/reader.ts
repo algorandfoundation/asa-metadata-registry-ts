@@ -7,7 +7,13 @@
 import { AlgodBoxReader } from '../algod.js'
 import { Arc90Uri, completePartialAssetUrl } from '../codec.js'
 import { deploymentForGenesis, netauthForGenesis, netauthMatchesGenesis } from '../deployments.js'
-import { InvalidArc90UriError, MetadataDriftError, MissingAppClientError, RegistryResolutionError } from '../errors.js'
+import {
+  InvalidArc90UriError,
+  MetadataDriftError,
+  MetadataHashMismatchError,
+  MissingAppClientError,
+  RegistryResolutionError,
+} from '../errors.js'
 import {
   AssetMetadataRecord,
   MbrDelta,
@@ -23,6 +29,7 @@ import {
 import * as enums from '../enums.js'
 import { asBigInt } from '../internal/numbers.js'
 import { concatBytes } from '../internal/bytes.js'
+import { isArc3Asa } from '../validation.js'
 import { AsaMetadataRegistryAvmRead, SimulateOptions } from './avm.js'
 import { AsaMetadataRegistryBoxRead } from './box.js'
 import { parsePaginatedMetadata, withArgs } from '../internal/avm.js'
@@ -279,9 +286,14 @@ export class AsaMetadataRegistryRead {
    * Non-atomic reads that observe a Revision change are retried up to `driftRetries` times.
    * The look-up and Deprecated By pointers stay within the trusted registry versions.
    *
+   * With algod, the Metadata is verified against a nonzero ASA `am` (`verifyAm`), which the
+   * registry copies unchecked; without algod the caller must (`hashMatches`). The JSON encoding
+   * is validated when `.json` is read.
+   *
    * @throws {RegistryResolutionError} If a Deprecated By pointer names an untrusted registry, or
    * the deprecation chain exceeds `maxDeprecationHops`.
    * @throws {MetadataDriftError} If the Metadata keeps changing across `driftRetries` retries.
+   * @throws {MetadataHashMismatchError} If the Metadata does not match the ASA `am` (with `verifyAm`).
    */
   async getAssetMetadata(args: {
     assetId?: bigint | number | null
@@ -292,6 +304,7 @@ export class AsaMetadataRegistryRead {
     maxDeprecationHops?: number
     simulate?: SimulateOptions
     driftRetries?: number
+    verifyAm?: boolean
   }): Promise<AssetMetadataRecord> {
     const source = args.source ?? MetadataSource.AUTO
     const followDep = args.followDeprecation ?? true
@@ -350,10 +363,20 @@ export class AsaMetadataRegistryRead {
         currentAppId = target
         continue
       }
+      if ((args.verifyAm ?? true) && this.algod !== null) await this.verifyAm(record, this.algod)
       return record
     }
 
     throw new RegistryResolutionError(`Deprecation chain exceeded ${maxHops} hops (last registry ${currentAppId})`)
+  }
+
+  private async verifyAm(record: AssetMetadataRecord, algod: AlgodBoxReader): Promise<void> {
+    const params = (await algod.getAssetInfo(record.assetId)).params
+    const am = params?.metadataHash ?? new Uint8Array()
+    const asaArc3 = isArc3Asa({ name: params?.nameB64 ?? new Uint8Array(), url: params?.urlB64 ?? new Uint8Array() })
+    if (am.some((b) => b !== 0) && !record.hashMatches({ asaAm: am, asaArc3 })) {
+      throw new MetadataHashMismatchError(`Asset ${record.assetId} Metadata does not match the ASA Metadata Hash (am)`)
+    }
   }
 
   private async holdsRecord(args: {

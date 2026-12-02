@@ -29,7 +29,9 @@ import {
   MAX_METADATA_SIZE,
   MetadataArc3Error,
   MetadataEncodingError,
+  MetadataHashMismatchError,
   MetadataNotFoundError,
+  computeArc3MetadataHash,
   MissingAppClientError,
   getDefaultRegistryParams,
   RegistryParameters,
@@ -687,7 +689,7 @@ describe('high-level send methods', () => {
         jsonObj: { name: 'No Decimals', description: 'Should skip decimals validation' },
       })
 
-      const mbrDelta = await writer.createMetadata({ assetManager, metadata, validateArc3: true })
+      const mbrDelta = await writer.createMetadata({ assetManager, metadata, validateArc3: true, verifyAm: false })
       expect(mbrDelta).toBeInstanceOf(MbrDelta)
       expect(validateSpy).not.toHaveBeenCalled()
       expect(getByIdSpy).not.toHaveBeenCalled()
@@ -812,6 +814,46 @@ describe('high-level send methods', () => {
       const mbrDelta = await writer.createMetadata({ assetManager, metadata })
       expect(mbrDelta).toBeInstanceOf(MbrDelta)
       expect(mbrDelta.isPositive).toBe(true)
+    })
+  })
+
+  describe('create metadata verify am', () => {
+    // The registry copies a nonzero ASA `am` unchecked: `createMetadata` verifies it.
+    const file = encode('{\n  "name": "Gold"\n}')
+    const metadataFlags = new MetadataFlags({
+      reversible: ReversibleFlags.empty(),
+      irreversible: new IrreversibleFlags({ arc3: true, immutable: true }),
+    })
+    let assetId: bigint
+
+    beforeEach(async () => {
+      const result = await algorand.send.assetCreate({
+        sender: assetManager.addr,
+        manager: assetManager.addr,
+        total: 1n,
+        assetName: `Gold${new TextDecoder().decode(ARC3_NAME_SUFFIX)}`,
+        metadataHash: computeArc3MetadataHash(file),
+      })
+      assetId = result.assetId
+    })
+
+    test('reencoded body is rejected', async () => {
+      const reencoded = AssetMetadata.fromJson({ assetId, jsonObj: { name: 'Gold' }, flags: metadataFlags })
+      await expect(writer.createMetadata({ assetManager, metadata: reencoded })).rejects.toThrow(
+        MetadataHashMismatchError,
+      )
+    })
+
+    test('file bytes are accepted', async () => {
+      const verbatim = AssetMetadata.fromBytes({ assetId, metadataBytes: file, flags: metadataFlags })
+      await writer.createMetadata({ assetManager, metadata: verbatim })
+      const record = await reader.getAssetMetadata({ assetId })
+      expect(record.body.rawBytes).toEqual(file)
+    })
+
+    test('mutable record is rejected', async () => {
+      const mutable = AssetMetadata.fromBytes({ assetId, metadataBytes: file })
+      await expect(writer.createMetadata({ assetManager, metadata: mutable })).rejects.toThrow(/requires immutable/)
     })
   })
 

@@ -10,6 +10,7 @@
 
 import { microAlgo } from '@algorandfoundation/algokit-utils'
 import type { TransactionSignerAccount } from '@algorandfoundation/algokit-utils/types/account'
+import type { AssetInformation } from '@algorandfoundation/algokit-utils/types/asset-manager'
 import type { SendParams } from '@algorandfoundation/algokit-utils/types/transaction'
 import { MAX_GROUP_SIZE } from '../constants.js'
 import * as flagConsts from '../flags.js'
@@ -18,12 +19,14 @@ import {
   AsaNotFoundError,
   InvalidFlagIndexError,
   InvalidSliceError,
+  MetadataHashMismatchError,
   MetadataNotFoundError,
   MissingAppClientError,
 } from '../errors.js'
 import { AssetMetadata, MbrDelta, RegistryParameters } from '../models.js'
 import { asBigInt, toNumber } from '../internal/numbers.js'
-import { concatBytes, toBytes } from '../internal/bytes.js'
+import { bytesEqual, concatBytes, toBytes } from '../internal/bytes.js'
+import { computeArc3MetadataHash } from '../hashing.js'
 import { isNotFoundError } from '../internal/http.js'
 import {
   AsaMetadataRegistryClient,
@@ -35,6 +38,7 @@ import { parseMbrDelta, returnValues } from '../internal/avm.js'
 import {
   ARC3_PROPERTIES_FLAG_TO_KEY,
   decodeMetadataJson,
+  isArc3Asa,
   validateArc3Properties,
   validateArc3Schema,
   validateArc3Values,
@@ -102,11 +106,31 @@ const getAsaParams = async (client: AsaMetadataRegistryClient, assetId: bigint |
   }
 }
 
-const validateArc3Decimals = async (client: AsaMetadataRegistryClient, metadata: AssetMetadata): Promise<void> => {
+/** Validate the ARC-3 `decimals` against the ASA, returning the ASA params if they were fetched. */
+const validateArc3Decimals = async (
+  client: AsaMetadataRegistryClient,
+  metadata: AssetMetadata,
+): Promise<AssetInformation | undefined> => {
   const bodyJson = metadata.body.json
-  if ('decimals' in bodyJson) {
-    const asaParams = await getAsaParams(client, metadata.assetId)
-    validateArc3Values(bodyJson, asaParams.decimals)
+  if (!('decimals' in bodyJson)) return undefined
+  const asaParams = await getAsaParams(client, metadata.assetId)
+  validateArc3Values(bodyJson, asaParams.decimals)
+  return asaParams
+}
+
+/** Raise unless `metadata` matches a nonzero ASA `am`, which the registry copies unchecked. */
+const verifyAsaAm = (asa: AssetInformation, metadata: AssetMetadata): void => {
+  const am = asa.metadataHash ?? new Uint8Array()
+  if (!am.some((b) => b !== 0)) return
+  metadata.computeMetadataHash({ asaAm: am }) // immutable; native non-ARC-3 hash
+  const arc3 =
+    metadata.isArc3Compliant ||
+    isArc3Asa({ name: asa.assetNameAsBytes ?? new Uint8Array(), url: asa.urlAsBytes ?? new Uint8Array() })
+  if (arc3 && !bytesEqual(computeArc3MetadataHash(metadata.body.rawBytes), am)) {
+    throw new MetadataHashMismatchError(
+      `ASA ${metadata.assetId} am does not match the ARC-3 hash of the metadata bytes; ` +
+        'pass the original file bytes, or verifyAm: false.',
+    )
   }
 }
 
@@ -488,9 +512,14 @@ export class AsaMetadataRegistryWrite {
     options?: WriteOptions
     sendParams?: SendParams | null
     validateArc3?: boolean
+    verifyAm?: boolean
   }): Promise<MbrDelta> {
+    let asaParams: AssetInformation | undefined
     if (args.validateArc3 ?? true) {
-      await validateArc3Decimals(this.client, args.metadata)
+      asaParams = await validateArc3Decimals(this.client, args.metadata)
+    }
+    if (args.verifyAm ?? true) {
+      verifyAsaAm(asaParams ?? (await getAsaParams(this.client, args.metadata.assetId)), args.metadata)
     }
 
     const composer = await this.buildCreateMetadataGroup({
