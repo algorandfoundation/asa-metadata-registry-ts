@@ -75,7 +75,7 @@ export class AsaMetadataRegistryRead {
     this.appId = args.appId === undefined || args.appId === null ? null : asBigInt(args.appId, 'appId')
     this.algod = args.algod ?? null
     this.avmFactory = args.avmFactory ?? null
-    this.netauth = args.netauth ?? null
+    this.netauth = args.netauth || null // '' is MainNet, as null
     this.trustedVersions = (args.trustedVersions ?? []).map((v) => asBigInt(v, 'trustedVersions'))
   }
 
@@ -173,15 +173,19 @@ export class AsaMetadataRegistryRead {
     if (!versions.includes(uri.appId)) {
       throw new RegistryResolutionError(`URI names registry ${uri.appId}, trusted registry is ${versions.join(', ')}`)
     }
+    const gh = await this.genesisHash()
     if (this.netauth !== null) {
-      if (uri.netauth !== this.netauth) {
+      // The configured spelling, or an equivalent one for the connected network
+      if (
+        uri.netauth !== this.netauth &&
+        !(gh !== null && netauthMatchesGenesis(this.netauth, gh) && netauthMatchesGenesis(uri.netauth, gh))
+      ) {
         throw new RegistryResolutionError(
           `URI netauth ${JSON.stringify(uri.netauth)} does not match ${JSON.stringify(this.netauth)}`,
         )
       }
       return
     }
-    const gh = await this.genesisHash()
     if (gh !== null && !netauthMatchesGenesis(uri.netauth, gh)) {
       throw new RegistryResolutionError(
         `URI netauth ${JSON.stringify(uri.netauth)} does not denote the connected network`,

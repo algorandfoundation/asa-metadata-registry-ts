@@ -25,14 +25,21 @@ const asUint64BigIntOrNull = (v: bigint | number | null | undefined, name: strin
  *
  * @property appId - Registry App ID (application id).
  * @property netauth - ARC-90 netauth, e.g. "net:testnet"; null means mainnet/unspecified.
+ * @property trustedVersions - Newer trusted registry versions, oldest first (Deprecated By is followed to them).
  */
 export class RegistryConfig {
   public readonly appId: bigint | null
   public readonly netauth: string | null
+  public readonly trustedVersions: readonly bigint[]
 
-  constructor(args?: { appId?: bigint | number | null; netauth?: string | null }) {
+  constructor(args?: {
+    appId?: bigint | number | null
+    netauth?: string | null
+    trustedVersions?: readonly (bigint | number)[]
+  }) {
     this.appId = asUint64BigIntOrNull(args?.appId, 'appId')
     this.netauth = args?.netauth ?? null
+    this.trustedVersions = Object.freeze((args?.trustedVersions ?? []).map((v) => asUint64BigInt(v, 'trustedVersions')))
     Object.freeze(this)
   }
 }
@@ -109,6 +116,7 @@ export class AsaMetadataRegistry {
       algod: this.algodReader,
       avmFactory: this.avmReaderFactory,
       netauth: this.config.netauth,
+      trustedVersions: this.config.trustedVersions,
     })
   }
 
@@ -130,9 +138,14 @@ export class AsaMetadataRegistry {
     algod: AlgodClientSubset
     appId: bigint | number | null
     netauth?: string | null
+    trustedVersions?: readonly (bigint | number)[]
   }): AsaMetadataRegistry {
     return new AsaMetadataRegistry({
-      config: new RegistryConfig({ appId: args.appId, netauth: args.netauth ?? null }),
+      config: new RegistryConfig({
+        appId: args.appId,
+        netauth: args.netauth ?? null,
+        trustedVersions: args.trustedVersions,
+      }),
       algod: args.algod,
       appClient: null,
     })
@@ -148,6 +161,7 @@ export class AsaMetadataRegistry {
     args?: {
       algod?: AlgodClientSubset | null
       appClient?: AsaMetadataRegistryClient | null
+      trustedVersions?: readonly (bigint | number)[]
     },
   ): AsaMetadataRegistry {
     const deployment = Object.prototype.hasOwnProperty.call(DEFAULT_DEPLOYMENTS, network)
@@ -157,7 +171,11 @@ export class AsaMetadataRegistry {
       throw new RegistryResolutionError(`No trusted deployment for network ${JSON.stringify(network)}`)
     }
     return new AsaMetadataRegistry({
-      config: new RegistryConfig({ appId: deployment.appId, netauth: deployment.arc90UriNetauth }),
+      config: new RegistryConfig({
+        appId: deployment.appId,
+        netauth: deployment.arc90UriNetauth,
+        trustedVersions: args?.trustedVersions,
+      }),
       algod: args?.algod ?? null,
       appClient: args?.appClient ?? null,
     })
@@ -173,6 +191,7 @@ export class AsaMetadataRegistry {
       algod?: AlgodClientSubset | null
       appId?: bigint | number | null
       netauth?: string | null
+      trustedVersions?: readonly (bigint | number)[]
     },
   ): AsaMetadataRegistry {
     // If appId isn't provided, attempt to read it from the generated client's appId.
@@ -182,7 +201,11 @@ export class AsaMetadataRegistry {
     }
 
     return new AsaMetadataRegistry({
-      config: new RegistryConfig({ appId: inferredAppId, netauth: args?.netauth ?? null }),
+      config: new RegistryConfig({
+        appId: inferredAppId,
+        netauth: args?.netauth ?? null,
+        trustedVersions: args?.trustedVersions,
+      }),
       algod: args?.algod ?? null,
       appClient: appClient,
     })

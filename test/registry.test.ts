@@ -137,6 +137,12 @@ describe('asa metadata registry (unit)', () => {
       expect(config.netauth).toBe('net:testnet')
     })
 
+    test('config with trusted versions', () => {
+      // Newer trusted registry versions are normalized to bigint (none by default).
+      expect(new RegistryConfig().trustedVersions).toEqual([])
+      expect(new RegistryConfig({ appId: 1, trustedVersions: [2, 3n] }).trustedVersions).toEqual([2n, 3n])
+    })
+
     test('config is frozen', () => {
       // Test that RegistryConfig is immutable.
       const config = new RegistryConfig({ appId: 12345 })
@@ -254,6 +260,21 @@ describe('asa metadata registry (unit)', () => {
       expect(registry.read.netauth).toBe('net:testnet')
       expect(registry.read.algod).toBe((registry as any).algodReader)
       expect(registry.read.avmFactory).toBe((registry as any).avmReaderFactory)
+    })
+
+    test('trusted versions reach the reader', () => {
+      const registry = new AsaMetadataRegistry({ config: new RegistryConfig({ appId: 1, trustedVersions: [2] }) })
+      expect(registry.read.trustedVersions).toEqual([2n])
+    })
+
+    test('constructors take trusted versions', () => {
+      const trustedVersions = [2]
+      const byAlgod = AsaMetadataRegistry.fromAlgod({ algod, appId: 1, trustedVersions })
+      const byNetwork = AsaMetadataRegistry.forNetwork('testnet', { algod, trustedVersions })
+      const byAppClient = AsaMetadataRegistry.fromAppClient(appClient, { trustedVersions })
+      for (const registry of [byAlgod, byNetwork, byAppClient]) {
+        expect(registry.read.trustedVersions).toEqual([2n])
+      }
     })
   })
 

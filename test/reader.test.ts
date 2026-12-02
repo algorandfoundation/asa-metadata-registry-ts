@@ -1411,6 +1411,24 @@ describe('trusted registry resolution', () => {
     ])
   })
 
+  test('equivalent gh netauth is accepted', async () => {
+    mockGenesisHash(b64Decode(TESTNET_GH_B64))
+    const reader = new AsaMetadataRegistryRead({ appId: 778764613, netauth: 'net:testnet', algod: algodReader })
+    const gh = b64UrlEncode(b64Decode(TESTNET_GH_B64))
+
+    const uri = await reader.resolveArc90Uri({ metadataUri: `algorand://gh:${gh}/app/778764613?box=AAAAAAAAMDk` })
+    expect(uri.appId).toBe(778764613n)
+    await expect(reader.resolveArc90Uri({ metadataUri: 'algorand://app/778764613?box=AAAAAAAAMDk' })).rejects.toThrow(
+      RegistryResolutionError,
+    )
+  })
+
+  test('empty netauth is mainnet', async () => {
+    const reader = new AsaMetadataRegistryRead({ appId: 7, netauth: '' })
+    const uri = await reader.resolveArc90Uri({ metadataUri: 'algorand://app/7?box=AAAAAAAAMDk' })
+    expect(uri.netauth).toBeNull()
+  })
+
   test('genesis hash is fetched once per reader (TS-only)', async () => {
     // A network's genesis hash never changes, so the reader caches it.
     mockGenesisHash(b64Decode(TESTNET_GH_B64))
