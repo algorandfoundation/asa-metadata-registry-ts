@@ -6,7 +6,14 @@
 
 import { MetadataArc3Error, MetadataEncodingError, InvalidArc3PropertiesError } from './errors.js'
 import { REV_FLG_ARC20, REV_FLG_ARC62 } from './flags.js'
-import { ARC3_PROPERTIES_KEY_ARC20, ARC3_PROPERTIES_KEY_ARC62, ARC3_PROPERTIES_KEYS } from './constants.js'
+import {
+  ARC3_NAME,
+  ARC3_NAME_SUFFIX,
+  ARC3_PROPERTIES_KEY_ARC20,
+  ARC3_PROPERTIES_KEY_ARC62,
+  ARC3_PROPERTIES_KEYS,
+  ARC3_URL_SUFFIX,
+} from './constants.js'
 import { jsonIntegerMember, parseJsonStrict, stringifyJsonStrict } from './internal/json.js'
 import type { MetadataFlags } from './models.js'
 
@@ -19,6 +26,9 @@ const startsWith = (data: Uint8Array, prefix: Uint8Array): boolean => {
   }
   return true
 }
+
+const endsWith = (data: Uint8Array, suffix: Uint8Array): boolean =>
+  data.length >= suffix.length && startsWith(data.subarray(data.length - suffix.length), suffix)
 
 export const isPlainObject = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v)
@@ -214,6 +224,12 @@ export const validateArc3Values = (obj: Record<string, unknown>, asaDecimals: nu
     throw new MetadataArc3Error(`ARC-3 field 'decimals' must match ASA decimals (${asaDecimals}), got ${dec}`)
   }
 }
+
+/** ARC-3 ASA parameters conventions: name `arc3` or `...@arc3`, or URL `...#arc3`. */
+export const isArc3Asa = (args: { name: Uint8Array; url: Uint8Array }): boolean =>
+  (args.name.length === ARC3_NAME.length && startsWith(args.name, ARC3_NAME)) ||
+  endsWith(args.name, ARC3_NAME_SUFFIX) ||
+  endsWith(args.url, ARC3_URL_SUFFIX)
 
 /**
  * Check if a JSON object contains ARC-3 specific fields.

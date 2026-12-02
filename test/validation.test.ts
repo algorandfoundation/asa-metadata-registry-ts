@@ -18,6 +18,7 @@ import {
 const {
   decodeMetadataJson,
   encodeMetadataJson,
+  isArc3Asa,
   isArc3Metadata,
   isPositiveUint64,
   validateArc3Properties,
@@ -154,6 +155,19 @@ describe('is arc3 metadata', () => {
 
   test('false for generic only', () => {
     expect(isArc3Metadata({ name: 'x', description: 'y' })).toBe(false)
+  })
+})
+
+describe('is arc3 asa', () => {
+  // Test the ARC-3 ASA parameters conventions.
+  test.each([
+    ['arc3', '', true],
+    ['Gold@arc3', '', true],
+    ['Gold', 'ipfs://cid#arc3', true],
+    ['Gold', 'ipfs://cid', false],
+    ['arc3 Gold', 'https://arc3.xyz', false],
+  ])('is arc3 asa (%s, %s)', (name, url, expected) => {
+    expect(isArc3Asa({ name: utf8(name), url: utf8(url) })).toBe(expected)
   })
 })
 

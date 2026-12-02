@@ -737,17 +737,19 @@ export class AssetMetadataBox {
    *
    * With a nonzero `asaAm`, ARC-3 Metadata must also hash to it under ARC-3, since the
    * registry copies `am` without checking it; `skipValidationOnOverride=true` skips
-   * the `am` checks.
+   * the `am` checks. Pass `asaArc3=true` when the ASA follows the ARC-3 conventions
+   * (`isArc3Asa`): the ARC-3 flag of the record is set by the ASA Manager.
    */
   hashMatches(args?: {
     params?: RegistryParameters
     asaAm?: Uint8Array | null
     skipValidationOnOverride?: boolean
+    asaArc3?: boolean
   }): boolean {
     const asaAm = args?.asaAm ?? null
     if (asaAm && isNonzero32(asaAm)) {
       if (args?.skipValidationOnOverride ?? false) return true
-      if (this.header.isArc3Compliant) {
+      if (this.header.isArc3Compliant || args?.asaArc3) {
         try {
           if (!bytesEqual(computeArc3MetadataHash(this.body.rawBytes), asaAm)) return false
         } catch {
@@ -755,7 +757,12 @@ export class AssetMetadataBox {
         }
       }
     }
-    const expected = this.expectedMetadataHash({ params: args?.params, asaAm })
+    let expected: Uint8Array
+    try {
+      expected = this.expectedMetadataHash({ params: args?.params, asaAm })
+    } catch {
+      return false
+    }
     return bytesEqual(expected, this.header.metadataHash)
   }
 
@@ -822,10 +829,11 @@ export class AssetMetadataRecord {
     )
   }
 
-  hashMatches(args?: { params?: RegistryParameters; asaAm?: Uint8Array | null }): boolean {
+  hashMatches(args?: { params?: RegistryParameters; asaAm?: Uint8Array | null; asaArc3?: boolean }): boolean {
     return new AssetMetadataBox({ assetId: this.assetId, header: this.header, body: this.body }).hashMatches({
       params: args?.params,
       asaAm: args?.asaAm ?? null,
+      asaArc3: args?.asaArc3,
     })
   }
 }
