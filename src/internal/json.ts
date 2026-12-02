@@ -174,8 +174,11 @@ export const parseJsonStrict = (text: string): { value: unknown; scan: JsonTextS
     if (typeof v === 'number' && !Number.isFinite(v)) {
       throw new SyntaxError(`JSON number '${context?.source ?? String(v)}' is out of range`)
     }
-    if (typeof v === 'number' && context?.source !== undefined && literalMatters(context.source, v)) {
-      literals.push([this, key, context.source, v])
+    if (typeof v === 'number') {
+      const source = context?.source ?? (Object.is(v, -0) ? '-0' : undefined)
+      if (source !== undefined && literalMatters(source, v)) {
+        literals.push([this, key, source, v])
+      }
     }
     return v
   })
