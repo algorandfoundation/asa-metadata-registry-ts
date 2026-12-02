@@ -18,11 +18,11 @@ All names are exports of `@algorandfoundation/asa-metadata-registry-sdk`. IDs ac
 
 ## Facade
 
-- `AsaMetadataRegistry.forNetwork(network, { algod?, appClient? })`: trusted deployment from `DEFAULT_DEPLOYMENTS` (pins the app ID and ARC-90 netauth).
+- `await AsaMetadataRegistry.forNetwork(network, { algod?, appClient? })`: trusted deployment from `DEFAULT_DEPLOYMENTS` (pins the app ID and ARC-90 netauth); rejects clients connected to another network.
 - `AsaMetadataRegistry.fromAlgod({ algod, appId, netauth? })`: BOX reads only.
 - `AsaMetadataRegistry.fromAppClient(appClient, { algod?, appId?, netauth? })`: AVM reads and writes; also BOX reads when `algod` is given.
 
-Members: `registry.read` (`AsaMetadataRegistryRead`), `registry.write` (`AsaMetadataRegistryWrite`), `registry.arc90Uri({ assetId })` (an `Arc90Uri`; call `.toUri()`).
+Members: `registry.read` (`AsaMetadataRegistryRead`), `registry.write` (`AsaMetadataRegistryWrite`), `await registry.arc90Uri({ assetId })` (an `Arc90Uri`; call `.toUri()`).
 
 The app client is `new generated.AsaMetadataRegistryClient({ algorand, appId, defaultSender })`. AVM reads simulate a transaction from `defaultSender`, so that account must hold Algos. Writes use the `assetManager` you pass.
 

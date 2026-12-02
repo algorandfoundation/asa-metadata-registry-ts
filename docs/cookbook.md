@@ -47,7 +47,7 @@ const algorand = AlgorandClient.testNet()
 const algod = algorand.client.algod
 
 // Read-only (BOX reads)
-const reader = AsaMetadataRegistry.forNetwork('testnet', { algod })
+const reader = await AsaMetadataRegistry.forNetwork('testnet', { algod })
 
 // Reads and writes: the ASA manager signs the writes and pays MBR and fees
 const manager = algorand.account.fromMnemonic(process.env.MANAGER_MNEMONIC!)
@@ -56,7 +56,7 @@ const appClient = new generated.AsaMetadataRegistryClient({
   appId: BigInt(TESTNET_ASA_METADATA_REGISTRY_APP_ID),
   defaultSender: manager.addr, // AVM reads simulate a transaction from this account, so it must hold Algos
 })
-const registry = AsaMetadataRegistry.forNetwork('testnet', { algod, appClient })
+const registry = await AsaMetadataRegistry.forNetwork('testnet', { algod, appClient })
 ```
 
 **LocalNet** (deploy your own registry):
@@ -253,7 +253,7 @@ try {
 ## 11. Work with ARC-90 URIs
 
 ```ts
-const uri = registry.arc90Uri({ assetId }).toUri() // algorand://net:localnet/app/<app id>?box=<base64url asset ID>
+const uri = (await registry.arc90Uri({ assetId })).toUri() // algorand://net:localnet/app/<app id>?box=<base64url asset ID>
 const parsed = Arc90Uri.parse(uri) // parsed.assetId === assetId
 const record = await registry.read.getAssetMetadata({ metadataUri: uri })
 

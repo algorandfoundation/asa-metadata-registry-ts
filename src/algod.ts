@@ -28,6 +28,8 @@ export type AlgodClientSubset = Pick<Algodv2, 'getApplicationBoxByName' | 'getAs
 export class AlgodBoxReader {
   public readonly algod: AlgodClientSubset
 
+  private genesisHashB64: string | null = null
+
   constructor(algod: AlgodClientSubset) {
     this.algod = algod
   }
@@ -113,9 +115,11 @@ export class AlgodBoxReader {
 
   /** Genesis hash (base64) of the connected network, or null if unavailable. */
   async getGenesisHashB64(): Promise<string | null> {
-    const params = await this.algod.getTransactionParams().do()
-    const gh = params.genesisHash
-    return gh instanceof Uint8Array && gh.length > 0 ? b64Encode(gh) : null
+    if (this.genesisHashB64 === null) {
+      const gh = (await this.algod.getTransactionParams().do()).genesisHash
+      this.genesisHashB64 = gh instanceof Uint8Array && gh.length > 0 ? b64Encode(gh) : null
+    }
+    return this.genesisHashB64
   }
 
   /**

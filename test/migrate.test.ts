@@ -194,7 +194,7 @@ describe('migration uri derivation', () => {
   test('derive basic uri without compliance fragments', async () => {
     const assetId = await createLegacyArc69Asa()
 
-    const uri = deriveMigrationUri({ registry, assetId, arc3: false })
+    const uri = await deriveMigrationUri({ registry, assetId, arc3: false })
     const parsed = Arc90Uri.parse(uri)
 
     expect(parsed.netauth).toBe(ARC90_NETAUTH)
@@ -207,7 +207,7 @@ describe('migration uri derivation', () => {
   test('derive uri with arc3 flag', async () => {
     const assetId = await createLegacyArc3Asa()
 
-    const uri = deriveMigrationUri({ registry, assetId, arc3: true })
+    const uri = await deriveMigrationUri({ registry, assetId, arc3: true })
     const parsed = Arc90Uri.parse(uri)
 
     expect(parsed.compliance).toEqual(new Arc90Compliance([3]))
@@ -971,7 +971,9 @@ describe('arc-2 message publishing', () => {
     const arc2Txn = arc2Txns[0]!.txn.txn
     expect(arc2Txn.sender.toString()).toBe(assetManager.addr.toString())
     expect(arc2Txn.assetConfig?.assetIndex).toBe(assetId)
-    expect(arc2Txn.note).toEqual(encodeArc2MigrationMessage(deriveMigrationUri({ registry, assetId, arc3: true })))
+    expect(arc2Txn.note).toEqual(
+      encodeArc2MigrationMessage(await deriveMigrationUri({ registry, assetId, arc3: true })),
+    )
 
     // Confirmed in the same group as the metadata creation
     expect(sent.some((p) => p.txn.txn.type === TransactionType.appl)).toBe(true)

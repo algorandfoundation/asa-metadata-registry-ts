@@ -41,7 +41,7 @@ import { AlgorandClient } from '@algorandfoundation/algokit-utils'
 import { AsaMetadataRegistry } from '@algorandfoundation/asa-metadata-registry-sdk'
 
 const algod = AlgorandClient.testNet().client.algod
-const registry = AsaMetadataRegistry.forNetwork('testnet', { algod })
+const registry = await AsaMetadataRegistry.forNetwork('testnet', { algod })
 
 const record = await registry.read.getAssetMetadata({ assetId: 772968365n })
 console.log(record.json) // { name: 'Cusma #2', description: 'Cusma autograph #2', ... }

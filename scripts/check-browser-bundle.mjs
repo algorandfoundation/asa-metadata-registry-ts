@@ -88,9 +88,10 @@ const cases = {
     const algod = {
       getAssetByID: () => ({ do: async () => ({ index: 1n, params: {} }) }),
       getApplicationBoxByName: () => ({ do: async () => ({ value }) }),
-      getTransactionParams: () => ({ do: async () => ({ genesisHash: new Uint8Array(32) }) }),
+      getTransactionParams: () => ({ do: async () => ({ genesisHash: sdk.b64Decode(sdk.TESTNET_GH_B64) }) }),
     }
-    const record = await sdk.AsaMetadataRegistry.forNetwork('testnet', { algod }).read.getAssetMetadata({ assetId: 1n })
+    const registry = await sdk.AsaMetadataRegistry.forNetwork('testnet', { algod })
+    const record = await registry.read.getAssetMetadata({ assetId: 1n })
     return JSON.stringify(record.json)
   },
 }

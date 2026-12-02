@@ -30,7 +30,7 @@ const algorand = AlgorandClient.testNet()
 const algod = algorand.client.algod
 
 // Read-only: BOX reads only
-const reader = AsaMetadataRegistry.forNetwork('testnet', { algod })
+const reader = await AsaMetadataRegistry.forNetwork('testnet', { algod })
 
 // Reads (BOX + AVM) and writes. The ASA manager signs writes and pays MBR and fees.
 const manager = algorand.account.fromMnemonic(process.env.MANAGER_MNEMONIC!) // { addr, signer }
@@ -39,10 +39,10 @@ const appClient = new generated.AsaMetadataRegistryClient({
   appId: BigInt(TESTNET_ASA_METADATA_REGISTRY_APP_ID),
   defaultSender: manager.addr, // AVM reads simulate a transaction: this account must hold Algos (nothing is spent)
 })
-const registry = AsaMetadataRegistry.forNetwork('testnet', { algod, appClient })
+const registry = await AsaMetadataRegistry.forNetwork('testnet', { algod, appClient })
 ```
 
-- `forNetwork` throws `RegistryResolutionError` when `DEFAULT_DEPLOYMENTS` has no app ID for that network. Then use `AsaMetadataRegistry.fromAlgod({ algod, appId, netauth })` or `AsaMetadataRegistry.fromAppClient(appClient, { algod, netauth })` (LocalNet: `netauth: 'net:localnet'`).
+- `forNetwork` is async: it checks that the clients are connected to that network. It throws `RegistryResolutionError` when they are not, or when `DEFAULT_DEPLOYMENTS` has no app ID for that network. Then use `AsaMetadataRegistry.fromAlgod({ algod, appId, netauth })` or `AsaMetadataRegistry.fromAppClient(appClient, { algod, netauth })` (LocalNet: `netauth: 'net:localnet'`).
 - `registry.write` throws `MissingAppClientError` when the facade has no app client.
 
 ## Read

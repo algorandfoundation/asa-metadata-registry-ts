@@ -97,12 +97,12 @@ const isZeroOrEmptyAm = (am: Uint8Array): boolean => am.length === 0 || (am.leng
  *
  * Enforces ARC-90 rule that ARC-3 must be the sole compliance fragment.
  */
-export function deriveMigrationUri(args: {
+export async function deriveMigrationUri(args: {
   registry: AsaMetadataRegistry
   assetId: bigint | number
   arc3: boolean
-}): string {
-  const base = args.registry.arc90Uri({ assetId: args.assetId })
+}): Promise<string> {
+  const base = await args.registry.arc90Uri({ assetId: args.assetId })
   return new Arc90Uri({
     netauth: base.netauth,
     appId: base.appId,
@@ -236,7 +236,11 @@ export async function migrateLegacyMetadataToRegistry(args: {
     registry: args.registry,
     assetId: args.assetId,
     assetManager: args.assetManager,
-    metadataUri: deriveMigrationUri({ registry: args.registry, assetId: args.assetId, arc3: args.arc3Compliant }),
+    metadataUri: await deriveMigrationUri({
+      registry: args.registry,
+      assetId: args.assetId,
+      arc3: args.arc3Compliant,
+    }),
   })
 
   // Decide send strategy based on group size

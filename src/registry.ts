@@ -6,7 +6,7 @@
 
 import { AlgodBoxReader, AlgodClientSubset } from './algod.js'
 import { Arc90Uri } from './codec.js'
-import { DEFAULT_DEPLOYMENTS } from './deployments.js'
+import { DEFAULT_DEPLOYMENTS, netauthForGenesis } from './deployments.js'
 import { MissingAppClientError, RegistryResolutionError } from './errors.js'
 import { AsaMetadataRegistryAvmRead } from './read/avm.js'
 import { AsaMetadataRegistryRead } from './read/reader.js'
@@ -120,6 +120,13 @@ export class AsaMetadataRegistry {
     })
   }
 
+  /** Genesis hash (base64) of the connected network, if a client can tell. */
+  private async genesisHash(): Promise<string | null> {
+    if (this.algodReader) return await this.algodReader.getGenesisHashB64()
+    const algod = this.baseGeneratedClient?.algorand?.client?.algod
+    return algod ? await new AlgodBoxReader(algod).getGenesisHashB64() : null
+  }
+
   get write(): AsaMetadataRegistryWrite {
     if (!this._write) {
       throw new MissingAppClientError('Write operations require a generated AppClient')
@@ -154,23 +161,24 @@ export class AsaMetadataRegistry {
   /**
    * Pin the registry to a trusted deployment (`DEFAULT_DEPLOYMENTS`) by network name.
    *
-   * @throws {RegistryResolutionError} If there is no trusted deployment for the network.
+   * @throws {RegistryResolutionError} If there is no trusted deployment for the network, or a
+   * given client is connected to another network.
    */
-  static forNetwork(
+  static async forNetwork(
     network: string,
     args?: {
       algod?: AlgodClientSubset | null
       appClient?: AsaMetadataRegistryClient | null
       trustedVersions?: readonly (bigint | number)[]
     },
-  ): AsaMetadataRegistry {
+  ): Promise<AsaMetadataRegistry> {
     const deployment = Object.prototype.hasOwnProperty.call(DEFAULT_DEPLOYMENTS, network)
       ? DEFAULT_DEPLOYMENTS[network]
       : undefined
     if (deployment === undefined || deployment.appId === null) {
       throw new RegistryResolutionError(`No trusted deployment for network ${JSON.stringify(network)}`)
     }
-    return new AsaMetadataRegistry({
+    const registry = new AsaMetadataRegistry({
       config: new RegistryConfig({
         appId: deployment.appId,
         netauth: deployment.arc90UriNetauth,
@@ -179,6 +187,19 @@ export class AsaMetadataRegistry {
       algod: args?.algod ?? null,
       appClient: args?.appClient ?? null,
     })
+    const genesisHashes = [await registry.genesisHash()]
+    const appClientAlgod = args?.appClient?.algorand?.client?.algod
+    if (args?.algod && appClientAlgod) {
+      genesisHashes.push(await new AlgodBoxReader(appClientAlgod).getGenesisHashB64())
+    }
+    for (const gh of genesisHashes) {
+      if (gh !== null && gh !== deployment.genesisHashB64) {
+        throw new RegistryResolutionError(
+          `The connected network is not ${JSON.stringify(network)} (genesis hash ${gh})`,
+        )
+      }
+    }
+    return registry
   }
 
   /**
@@ -216,17 +237,23 @@ export class AsaMetadataRegistry {
   // ------------------------------------------------------------------
 
   /**
-   * Build a full ARC-90 URI for an assetId using configured netauth + appId.
+   * Build a full ARC-90 URI for an assetId using configured netauth + appId; without a configured
+   * netauth, it is the one of the connected network.
    *
    * Note: this is an *off-chain* convenience; if you need the exact string returned by
    * the on-chain method, use `read.arc89GetMetadataPartialUri({ source: MetadataSource.AVM })`.
    */
-  arc90Uri(args: { assetId: bigint | number; appId?: bigint | number | null }): Arc90Uri {
+  async arc90Uri(args: { assetId: bigint | number; appId?: bigint | number | null }): Promise<Arc90Uri> {
     const resolvedAppId = asUint64BigIntOrNull(args?.appId, 'appId') ?? this.config.appId
     if (resolvedAppId === null) {
       throw new RegistryResolutionError('Cannot build ARC-90 URI without appId')
     }
-    return new Arc90Uri({ netauth: this.config.netauth, appId: resolvedAppId, boxName: null }).withAssetId(args.assetId)
+    let netauth = this.config.netauth || null
+    if (netauth === null) {
+      const gh = await this.genesisHash()
+      netauth = gh !== null ? netauthForGenesis(gh) : null
+    }
+    return new Arc90Uri({ netauth, appId: resolvedAppId, boxName: null }).withAssetId(args.assetId)
   }
 
   // ------------------------------------------------------------------
