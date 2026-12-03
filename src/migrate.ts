@@ -17,6 +17,7 @@ import { computeArc3MetadataHash } from './hashing.js'
 import { AssetMetadata, MetadataFlags } from './models.js'
 import { bytesEqual, concatBytes } from './internal/bytes.js'
 import type { AsaMetadataRegistry } from './registry.js'
+import { isArc3Asa } from './validation.js'
 import { AsaMetadataRegistryWrite } from './write/writer.js'
 
 // ---------------------------------------------------------------------------
@@ -116,7 +117,7 @@ export async function deriveMigrationUri(args: {
  * informational ARC-2 announcement is sent only if `publishArc2Message` is true.
  *
  * Pass the original file bytes (`Uint8Array`) to store them verbatim (an object is re-encoded
- * compactly). When the ASA has a nonzero `am` and is ARC-3 compliant, the ARC-3 hash
+ * compactly). When the ASA has a nonzero `am` and is ARC-3 (by `arc3Compliant`, its name or its URL), the ARC-3 hash
  * of the stored bytes MUST equal `am` (checked unless `verifyAm: false`).
  *
  * Flow:
@@ -191,7 +192,11 @@ export async function migrateLegacyMetadataToRegistry(args: {
     })
   }
 
-  if (hasOnChainAm && (args.verifyAm ?? true) && assetMd.isArc3Compliant) {
+  // ARC-3 by the record flag or by the ASA name or URL, as the reader takes it
+  const arc3 =
+    assetMd.isArc3Compliant ||
+    isArc3Asa({ name: assetInfo.assetNameAsBytes ?? new Uint8Array(), url: assetInfo.urlAsBytes ?? new Uint8Array() })
+  if (hasOnChainAm && (args.verifyAm ?? true) && arc3) {
     const expectedAm = computeArc3MetadataHash(assetMd.body.rawBytes)
     if (!bytesEqual(expectedAm, onChainAm)) {
       throw new MetadataHashMismatchError(

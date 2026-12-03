@@ -871,6 +871,22 @@ describe('migrate am verification', () => {
     ).rejects.toThrow(MetadataHashMismatchError)
   })
 
+  test('mismatching am throws for an ARC-3 named ASA without the flag', async () => {
+    // The reader takes the ASA as ARC-3 by its name: a mismatch would be stored immutable and unreadable
+    const assetId = await createLegacyArc3Asa({ withMetadataHash: true })
+
+    await expect(
+      migrateLegacyMetadataToRegistry({
+        registry,
+        assetManager,
+        assetId,
+        metadata: minimalMetadata,
+        arc3Compliant: false,
+      }),
+    ).rejects.toThrow(MetadataHashMismatchError)
+    expect((await registry.read.arc89CheckMetadataExists({ assetId })).metadataExists).toBe(false)
+  })
+
   test('raw bytes are stored verbatim', async () => {
     const raw = textEncoder.encode(JSON.stringify(arc3Metadata, null, 2)) // pretty-printed legacy file
     const assetId = await createLegacyArc3Asa({ metadataHash: computeArc3MetadataHash(raw) })
