@@ -3,7 +3,7 @@
 This repository is the TypeScript port of the **ASA Metadata Registry Python SDK** (reference implementation in
 [algorandfoundation/arc89](https://github.com/algorandfoundation/arc89), pinned by the `arc89` git submodule).
 
-Current parity target: **Python SDK v2.0.0** (ASA Metadata Registry contract built for AVM 13 / consensus v42).
+Current parity target: **Python SDK v2.1.0** (ASA Metadata Registry contract built for AVM 13 / consensus v42).
 
 The Python SDK public surface is defined by `asa_metadata_registry/__init__.py`.
 This document freezes the intended public API for the TypeScript SDK so the port
