@@ -19,13 +19,24 @@ export interface JsonTextScan {
   loneSurrogate: boolean
   /** Raw (untrimmed of inner whitespace) source text of each top-level object member value. */
   topLevelMembers: Map<string, string>
+  /** Source text of the number literals of the top-level object or array, by member name or index. */
+  numbers: NumberSources
 }
+
+/** Source text of the number literals of an object or array, nested as the document is. */
+export type NumberSources = Map<string, string | NumberSources>
 
 interface Frame {
   names: Set<string> | null
   memberName?: string
   valueStart?: number
+  /** Name or index of the member being scanned. */
+  key: string
+  numbers: NumberSources
 }
+
+const NUMBER_START_RE = /[-0-9]/
+const NUMBER_RE = /-?[0-9]+(?:\.[0-9]+)?(?:[eE][-+]?[0-9]+)?/y
 
 /**
  * Scan a JSON text that `JSON.parse` already accepted.
@@ -35,10 +46,19 @@ interface Frame {
 export const scanJsonText = (text: string): JsonTextScan => {
   const stack: Frame[] = []
   const topLevelMembers = new Map<string, string>()
+  let numbers: NumberSources = new Map()
   let duplicateName: string | undefined
   let loneSurrogate = false
   // Last structural token: '{', '[', ',', ':' or 'v' (end of a value)
   let prev = ''
+
+  const open = (names: Set<string> | null) => {
+    const frame: Frame = { names, key: '0', numbers: new Map() }
+    const parent = stack[stack.length - 1]
+    if (parent === undefined) numbers = frame.numbers
+    else parent.numbers.set(parent.key, frame.numbers)
+    stack.push(frame)
+  }
 
   const closeTopLevelMember = (end: number) => {
     const frame = stack[0]
@@ -62,19 +82,29 @@ export const scanJsonText = (text: string): JsonTextScan => {
       if (top?.names && (prev === '{' || prev === ',')) {
         if (top.names.has(value)) duplicateName ??= value
         top.names.add(value)
+        top.key = value
         if (stack.length === 1) top.memberName = value
       }
       prev = 'v'
       i = j + 1
       continue
     }
+    if (NUMBER_START_RE.test(c!)) {
+      NUMBER_RE.lastIndex = i
+      const source = NUMBER_RE.exec(text)![0]
+      const top = stack[stack.length - 1]
+      top?.numbers.set(top.key, source)
+      prev = 'v'
+      i += source.length
+      continue
+    }
     switch (c) {
       case '{':
-        stack.push({ names: new Set() })
+        open(new Set())
         prev = '{'
         break
       case '[':
-        stack.push({ names: null })
+        open(null)
         prev = '['
         break
       case '}':
@@ -83,10 +113,13 @@ export const scanJsonText = (text: string): JsonTextScan => {
         stack.pop()
         prev = 'v'
         break
-      case ',':
+      case ',': {
         closeTopLevelMember(i)
+        const top = stack[stack.length - 1]
+        if (top?.names === null) top.key = String(Number(top.key) + 1)
         prev = ','
         break
+      }
       case ':':
         if (stack.length === 1 && stack[0]?.names) stack[0].valueStart = i + 1
         prev = ':'
@@ -102,16 +135,11 @@ export const scanJsonText = (text: string): JsonTextScan => {
     i++
   }
 
-  return { duplicateName, loneSurrogate, topLevelMembers }
+  return { duplicateName, loneSurrogate, topLevelMembers, numbers }
 }
 
 /** Raw source text and value of the number members decoded by `parseJsonStrict`, and their getter if accessors. */
 const numberLiterals = new WeakMap<object, Map<string, { source: string; value: number; get?: () => number }>>()
-
-/** `JSON.parse` reviver context (source text access, Node >= 21). */
-interface ReviverContext {
-  source?: string
-}
 
 /** `JSON` with `JSON.rawJSON` (source text access, Node >= 21). */
 interface JsonWithRawJson {
@@ -169,20 +197,24 @@ const decodedLiteral = (holder: object, key: string, value: number): string | un
  * @returns The parsed value and the scan of the source text.
  */
 export const parseJsonStrict = (text: string): { value: unknown; scan: JsonTextScan } => {
-  const literals: [holder: object, key: string, source: string, value: number][] = []
-  const value: unknown = JSON.parse(text, function (this: object, key: string, v: unknown, context?: ReviverContext) {
-    if (typeof v === 'number' && !Number.isFinite(v)) {
-      throw new SyntaxError(`JSON number '${context?.source ?? String(v)}' is out of range`)
-    }
-    if (typeof v === 'number') {
-      const source = context?.source ?? (Object.is(v, -0) ? '-0' : undefined)
-      if (source !== undefined && literalMatters(source, v)) {
-        literals.push([this, key, source, v])
-      }
-    }
-    return v
-  })
+  const value: unknown = JSON.parse(text)
+  if (typeof value === 'number' && !Number.isFinite(value)) {
+    throw new SyntaxError(`JSON number '${text.trim()}' is out of range`)
+  }
+  // The source texts come from the scan, not from the engine (`JSON.parse` source text access)
   const scan = scanJsonText(text)
+  const literals: [holder: object, key: string, source: string, value: number][] = []
+  const pending: [holder: object, numbers: NumberSources][] =
+    typeof value === 'object' && value !== null ? [[value, scan.numbers]] : []
+  for (let frame = pending.pop(); frame !== undefined; frame = pending.pop()) {
+    const [holder, numbers] = frame
+    for (const [key, source] of numbers) {
+      const v = (holder as Record<string, unknown>)[key]
+      if (typeof source !== 'string') pending.push([v as object, source])
+      else if (!Number.isFinite(v)) throw new SyntaxError(`JSON number '${source}' is out of range`)
+      else if (literalMatters(source, v as number)) literals.push([holder, key, source, v as number])
+    }
+  }
   if (scan.duplicateName !== undefined) {
     throw new SyntaxError('Duplicate JSON object names are not allowed')
   }
