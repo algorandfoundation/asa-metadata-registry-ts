@@ -118,3 +118,4 @@ symbols, with async adaptations where needed.
 - Ahead of Python v2.1.0: the ARC-3 `decimals` of an ARC-20 Smart ASA record are not compared with the ASA
   (the Python SDK follows in its next release).
 - Ahead of Python v2.1.0: the migration checks the `am` also for an ASA that is ARC-3 by its name or URL.
+- Ahead of Python v2.1.0: a sender that cannot spend the fee of the probe is probed with what it can spend.

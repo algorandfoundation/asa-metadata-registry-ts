@@ -1149,6 +1149,35 @@ describe('high-level send methods', () => {
       expect(transactions.reduce((sum, txn) => sum + txn.fee, 0n)).toBe(12_345n)
     })
 
+    test.each([
+      { id: 'create', current: undefined, size: 10 },
+      { id: 'replace with a larger body', current: 10, size: 3000 },
+    ])('fee probe fits a low balance ($id)', async ({ current, size }) => {
+      // Simulate checks the balances: the sender affords the write, but not the fee the probe carries.
+      const poor = await createFundedAccount(fixture)
+      const assetId = await createArc89Asa({ assetManager: poor, appClient: client })
+      const body = (n: number) => AssetMetadata.fromJson({ assetId, jsonObj: { description: 'x'.repeat(n) } })
+      if (current !== undefined) await writer.createMetadata({ assetManager: poor, metadata: body(current) })
+      const write = { assetManager: poor, metadata: body(size) }
+
+      const unpaid = { ...write, options: { ...writeOptionsDefault, feePool: 0 } }
+      const group = await (current === undefined
+        ? writer.buildCreateMetadataGroup(unpaid)
+        : writer.buildReplaceMetadataGroup(unpaid))
+      const { transactions } = await (await group.composer()).buildTransactions()
+      const paid = transactions.reduce((sum, txn) => sum + (txn.payment?.amount ?? 0n), 0n)
+      const fees = 40_000n // less than the probe carries
+      const { balance, minBalance } = await algorand.account.getInformation(poor.addr)
+      await algorand.send.payment({
+        sender: poor.addr,
+        receiver: assetManager.addr,
+        amount: microAlgo(balance.microAlgo - minBalance.microAlgo - paid - fees - 1000n),
+      })
+
+      const mbrDelta = await (current === undefined ? writer.createMetadata(write) : writer.replaceMetadata(write))
+      expect(BigInt(mbrDelta.amount)).toBe(paid)
+    })
+
     test('create with extra resources', async () => {
       // Test creating with extra resources.
       const assetId = await createArc89Asa({ assetManager, appClient: client })

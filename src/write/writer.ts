@@ -12,6 +12,7 @@ import { microAlgo } from '@algorandfoundation/algokit-utils'
 import type { TransactionSignerAccount } from '@algorandfoundation/algokit-utils/types/account'
 import type { AssetInformation } from '@algorandfoundation/algokit-utils/types/asset-manager'
 import type { SendParams } from '@algorandfoundation/algokit-utils/types/transaction'
+import { TransactionType } from 'algosdk'
 import { MAX_GROUP_SIZE } from '../constants.js'
 import * as flagConsts from '../flags.js'
 import {
@@ -201,6 +202,17 @@ export class AsaMetadataRegistryWrite {
     return boxIoExtraResources((await this.getParams()).headerSize + box.body.size)
   }
 
+  /** MicroAlgos the fee payer of `group` can spend on fees, after the payments it makes in the group. */
+  private async affordableFee(group: AsaMetadataRegistryComposer<unknown[]>): Promise<number> {
+    const { transactions } = await (await group.composer()).buildTransactions()
+    const payer = transactions.find((txn) => txn.type === TransactionType.appl)!.sender
+    const account = await this.client.algorand.account.getInformation(payer)
+    const paid = transactions
+      .filter((txn) => txn.payment !== undefined && txn.sender.equals(payer))
+      .reduce((sum, txn) => sum + txn.payment!.amount, 0n)
+    return Number(account.balance.microAlgo - account.minBalance.microAlgo - paid)
+  }
+
   /** Build the group with the fee simulate reports for it (`groupUsage`). */
   private async sized(
     build: (feePool: number) => Promise<AsaMetadataRegistryComposer<unknown[]>>,
@@ -208,8 +220,17 @@ export class AsaMetadataRegistryWrite {
   ): Promise<AsaMetadataRegistryComposer<unknown[]>> {
     if (options.feePool !== undefined) return await build(options.feePool)
     const minFee = await this.minFee()
-    const probe = await build(FEE_PROBE_TXNS * minFee)
-    const { simulateResponse } = await probe.simulate({ allowUnnamedResources: true, skipSignatures: true })
+    const probeFee = FEE_PROBE_TXNS * minFee
+    const simulate = async (feePool: number) =>
+      await (await build(feePool)).simulate({ allowUnnamedResources: true, skipSignatures: true })
+    const { simulateResponse } = await simulate(probeFee).catch(async (ex: unknown) => {
+      // Simulate checks the balances: a sender that cannot spend the probe fee gets what it can spend
+      const affordable = await this.affordableFee(await build(0))
+      if (affordable <= 0 || affordable >= probeFee) throw ex
+      return await simulate(affordable).catch(() => {
+        throw ex
+      })
+    })
     const usage = simulateResponse.txnGroups[0]?.groupUsage
     if (usage === undefined) throw new AsaMetadataRegistryError('simulate did not report the group usage')
     const fee = (BigInt(minFee) * BigInt(usage) + FEE_USAGE_SCALE - 1n) / FEE_USAGE_SCALE
