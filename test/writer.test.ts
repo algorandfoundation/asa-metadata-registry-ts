@@ -1869,7 +1869,8 @@ describe('box resources sizing', () => {
 
   test('multi-call slice on maxed metadata', async () => {
     const params = await writer['getParams']()
-    const payload = new Uint8Array(params.replacePayloadMaxSize * 2 + 100).fill(0x78)
+    // Not the stored bytes: a slice equal to the stored one is a no-op, with no hash to pay for
+    const payload = new Uint8Array(params.replacePayloadMaxSize * 2 + 100).fill(0x79)
     const composer = await writer.buildReplaceMetadataSliceGroup({ assetManager, assetId, offset: 10, payload })
     // The slice calls already carry the box references for the Box I/O
     const txns = await expectGroup(composer, { txns: repeat(3, REPLACE_SLICE) })
@@ -1879,6 +1880,12 @@ describe('box resources sizing', () => {
       return (offset[0]! << 8) | offset[1]!
     })
     expect(offsets).toEqual([10, 10 + params.replacePayloadMaxSize, 10 + 2 * params.replacePayloadMaxSize])
+
+    const before = await getMetadataBox(assetId)
+    await writer.replaceMetadataSlice({ assetManager, assetId, offset: 10, payload, validate: false })
+    const box = await getMetadataBox(assetId)
+    expect(box.body.rawBytes.slice(10, 10 + payload.length)).toEqual(payload)
+    expect(box.header.metadataHash).not.toEqual(before.header.metadataHash)
   })
 
   test('delete maxed metadata', async () => {
