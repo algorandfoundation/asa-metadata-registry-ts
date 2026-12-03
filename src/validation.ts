@@ -212,7 +212,7 @@ export const validateArc3Schema = (obj: Record<string, unknown>): void => {
  *
  * Currently validates that the `decimals` field (when present) matches the on-chain ASA decimals.
  */
-export const validateArc3Values = (obj: Record<string, unknown>, asaDecimals: number): void => {
+export const validateArc3Values = (obj: Record<string, unknown>, asaDecimals: number | null): void => {
   if (!('decimals' in obj)) return // ARC-3 allows omission; only enforce when present
 
   const dec = jsonIntegerMember(obj, 'decimals')
@@ -220,7 +220,12 @@ export const validateArc3Values = (obj: Record<string, unknown>, asaDecimals: nu
     throw new MetadataArc3Error(`ARC-3 field 'decimals' must be an integer, got ${jsonTypeName(obj['decimals'])}`)
   }
 
-  if (dec !== BigInt(asaDecimals)) {
+  if (dec < 0n) {
+    throw new MetadataArc3Error(`ARC-3 field 'decimals' must be non-negative, got ${dec}`)
+  }
+
+  // `asaDecimals = null` skips the comparison with the ASA decimals
+  if (asaDecimals !== null && dec !== BigInt(asaDecimals)) {
     throw new MetadataArc3Error(`ARC-3 field 'decimals' must match ASA decimals (${asaDecimals}), got ${dec}`)
   }
 }

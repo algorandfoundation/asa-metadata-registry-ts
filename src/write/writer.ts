@@ -131,6 +131,7 @@ const validateArc3Decimals = async (
   arc20: boolean,
 ): Promise<AssetInformation | undefined> => {
   const bodyJson = metadata.body.json
+  if (arc20) validateArc3Values(bodyJson, null)
   if (arc20 || !('decimals' in bodyJson)) return undefined
   const asaParams = await getAsaParams(client, metadata.assetId)
   validateArc3Values(bodyJson, asaParams.decimals)

@@ -726,7 +726,7 @@ describe('high-level send methods', () => {
     test('arc20 smart asa decimals are not compared with the asa', async () => {
       // An ARC-20 Smart ASA has its own decimals: the ASA has decimals=0, the record says otherwise.
       const assetId = await createArc3TestAsa({ assetManager, defaultFrozen: true, clawback: assetManager.addr })
-      const smartAsa = (decimals: number, flags?: MetadataFlags) =>
+      const smartAsa = (decimals: unknown, flags?: MetadataFlags) =>
         AssetMetadata.fromJson({
           assetId,
           jsonObj: { decimals, properties: { 'arc-20': { 'application-id': 12345 } } },
@@ -738,9 +738,12 @@ describe('high-level send methods', () => {
       })
 
       await expect(writer.createMetadata({ assetManager, metadata: smartAsa(6) })).rejects.toThrow(MetadataArc3Error)
+      // The decimals are still an integer
+      await expect(writer.createMetadata({ assetManager, metadata: smartAsa('6', arc20) })).rejects.toThrow(/integer/)
       await writer.createMetadata({ assetManager, metadata: smartAsa(6, arc20) })
       // On replace, the flag of the record counts
       await writer.replaceMetadata({ assetManager, metadata: smartAsa(2) })
+      await expect(writer.replaceMetadata({ assetManager, metadata: smartAsa(-1) })).rejects.toThrow(/non-negative/)
     })
 
     test('invalid properties no rev flags creates metadata', async () => {
