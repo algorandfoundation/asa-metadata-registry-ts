@@ -203,6 +203,10 @@ export const parseJsonStrict = (text: string): { value: unknown; scan: JsonTextS
   }
   // The source texts come from the scan, not from the engine (`JSON.parse` source text access)
   const scan = scanJsonText(text)
+  // First: with duplicate names, the scanned sources would not match the parsed members
+  if (scan.duplicateName !== undefined) {
+    throw new SyntaxError('Duplicate JSON object names are not allowed')
+  }
   const literals: [holder: object, key: string, source: string, value: number][] = []
   const pending: [holder: object, numbers: NumberSources][] =
     typeof value === 'object' && value !== null ? [[value, scan.numbers]] : []
@@ -214,9 +218,6 @@ export const parseJsonStrict = (text: string): { value: unknown; scan: JsonTextS
       else if (!Number.isFinite(v)) throw new SyntaxError(`JSON number '${source}' is out of range`)
       else if (literalMatters(source, v as number)) literals.push([holder, key, source, v as number])
     }
-  }
-  if (scan.duplicateName !== undefined) {
-    throw new SyntaxError('Duplicate JSON object names are not allowed')
   }
   for (const [holder, key, source, v] of literals) trackNumberLiteral(holder, key, source, v)
   return { value, scan }

@@ -86,6 +86,15 @@ describe('parseJsonStrict', () => {
 
   test('rejects duplicate names', () => {
     expect(() => parseJsonStrict('{"a":1,"a":2}')).toThrow('Duplicate JSON object names are not allowed')
+    // Whatever the duplicated members hold: the scanned number sources are not read for them
+    for (const text of [
+      '{"a":{"b":1.0},"a":null}',
+      '{"a":1.0,"a":"x"}',
+      '{"a":[1],"a":true}',
+      '{"x":[{"a":1e400,"a":0}]}',
+    ]) {
+      expect(() => parseJsonStrict(text)).toThrow(new SyntaxError('Duplicate JSON object names are not allowed'))
+    }
   })
 
   test('decoded members read like plain JSON values', () => {
