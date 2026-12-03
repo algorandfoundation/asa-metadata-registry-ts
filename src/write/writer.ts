@@ -120,13 +120,17 @@ const getAsaParams = async (client: AsaMetadataRegistryClient, assetId: bigint |
   }
 }
 
-/** Validate the ARC-3 `decimals` against the ASA, returning the ASA params if they were fetched. */
+/**
+ * Validate the ARC-3 `decimals` against the ASA, returning the ASA params if they were fetched.
+ * An ARC-20 Smart ASA has its own `decimals`, which may differ from the ones of its ASA.
+ */
 const validateArc3Decimals = async (
   client: AsaMetadataRegistryClient,
   metadata: AssetMetadata,
+  arc20: boolean,
 ): Promise<AssetInformation | undefined> => {
   const bodyJson = metadata.body.json
-  if (!('decimals' in bodyJson)) return undefined
+  if (arc20 || !('decimals' in bodyJson)) return undefined
   const asaParams = await getAsaParams(client, metadata.assetId)
   validateArc3Values(bodyJson, asaParams.decimals)
   return asaParams
@@ -534,7 +538,7 @@ export class AsaMetadataRegistryWrite {
   }): Promise<MbrDelta> {
     let asaParams: AssetInformation | undefined
     if (args.validateArc3 ?? true) {
-      asaParams = await validateArc3Decimals(this.client, args.metadata)
+      asaParams = await validateArc3Decimals(this.client, args.metadata, args.metadata.isArc20SmartAsa)
     }
     if (args.verifyAm ?? true) {
       verifyAsaAm(asaParams ?? (await getAsaParams(this.client, args.metadata.assetId)), args.metadata)
@@ -564,9 +568,9 @@ export class AsaMetadataRegistryWrite {
     validateArc3?: boolean
   }): Promise<MbrDelta> {
     if (args.validateArc3 ?? true) {
-      await validateArc3Decimals(this.client, args.metadata)
       // The Flags of the record stay: the new body must still honour them
       const box = await parseMetadataBox(this.client, args.metadata.assetId)
+      await validateArc3Decimals(this.client, args.metadata, box?.header.flags.reversible.arc20 ?? false)
       if (box !== null) {
         const bodyJson = args.metadata.body.json
         validateFlagProperties(bodyJson, box.header.flags)

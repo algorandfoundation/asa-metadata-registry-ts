@@ -723,6 +723,26 @@ describe('high-level send methods', () => {
       expect(validateSpy).toHaveBeenCalledOnce()
     })
 
+    test('arc20 smart asa decimals are not compared with the asa', async () => {
+      // An ARC-20 Smart ASA has its own decimals: the ASA has decimals=0, the record says otherwise.
+      const assetId = await createArc3TestAsa({ assetManager, defaultFrozen: true, clawback: assetManager.addr })
+      const smartAsa = (decimals: number, flags?: MetadataFlags) =>
+        AssetMetadata.fromJson({
+          assetId,
+          jsonObj: { decimals, properties: { 'arc-20': { 'application-id': 12345 } } },
+          flags,
+        })
+      const arc20 = new MetadataFlags({
+        reversible: new ReversibleFlags({ arc20: true }),
+        irreversible: new IrreversibleFlags(),
+      })
+
+      await expect(writer.createMetadata({ assetManager, metadata: smartAsa(6) })).rejects.toThrow(MetadataArc3Error)
+      await writer.createMetadata({ assetManager, metadata: smartAsa(6, arc20) })
+      // On replace, the flag of the record counts
+      await writer.replaceMetadata({ assetManager, metadata: smartAsa(2) })
+    })
+
     test('invalid properties no rev flags creates metadata', async () => {
       // Test that arc3 flag without arc20/arc62 reversible flags skips properties validation.
       const assetId = await createArc3Asa({ assetManager, appClient: client })

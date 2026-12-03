@@ -69,7 +69,7 @@ The four `…ByKey` getters need short metadata (up to `SHORT_METADATA_SIZE`, 4,
 
 `registry.write.<method>({ assetManager, ...args, options?, sendParams? })`. `assetManager` is the ASA manager as `{ addr, signer }`.
 
-- `createMetadata` + `metadata`, `validateArc3 = true` (checks ARC-3 `decimals` against the ASA), `verifyAm = true` (checks the body against a nonzero ASA `am`) → `MbrDelta` (MBR paid)
+- `createMetadata` + `metadata`, `validateArc3 = true` (checks ARC-3 `decimals` against the ASA, unless the record is an ARC-20 Smart ASA), `verifyAm = true` (checks the body against a nonzero ASA `am`) → `MbrDelta` (MBR paid)
 - `replaceMetadata` + `metadata`, `validateArc3 = true` (also checks the body against the flags of the record), `assumeCurrentSize?` → `MbrDelta`
 - `replaceMetadataSlice` + `assetId`, `offset`, `payload` (bytes), `validate = true` (checks the result) → `void`
 - `deleteMetadata` + `assetId` → `MbrDelta` (refund)

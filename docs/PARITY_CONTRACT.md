@@ -115,3 +115,5 @@ symbols, with async adaptations where needed.
 - `WriteOptions` is a plain object: negative `extraResources`, `feePaddingTxns` or `feePool` are rejected when a write reads
   them, not at construction.
 - A JS-built `-0` is integer zero: only a decoded `-0` literal is a non-integer, as in Python.
+- Ahead of Python v2.1.0: the ARC-3 `decimals` of an ARC-20 Smart ASA record are not compared with the ASA
+  (the Python SDK follows in its next release).
