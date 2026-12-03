@@ -841,4 +841,20 @@ describe('asa metadata registry (localnet)', () => {
     expect(derived.netauth).toBe(netauthForGenesis(gh!))
     expect(derived.netauth).toMatch(/^gh:/)
   })
+
+  test('localnet app client only knows its network', async () => {
+    // fromAppClient without algod: the reader takes the network from the app client, as the facade does
+    const registry = AsaMetadataRegistry.fromAppClient(client)
+    const assetId = await createArc89Asa({ assetManager, appClient: client })
+
+    const uri = await registry.arc90Uri({ assetId })
+    expect(uri.netauth).toMatch(/^gh:/)
+    expect((await registry.read.resolveArc90Uri({ assetId })).toUri()).toBe(uri.toUri())
+
+    // A URI of another network is not trusted, even naming the same registry
+    const foreign = new Arc90Uri({ netauth: 'net:testnet', appId: client.appId, boxName: null }).withAssetId(assetId)
+    await expect(registry.read.resolveArc90Uri({ metadataUri: foreign.toUri() })).rejects.toThrow(
+      RegistryResolutionError,
+    )
+  })
 })

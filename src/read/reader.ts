@@ -69,6 +69,8 @@ export class AsaMetadataRegistryRead {
   public trustedVersions: readonly bigint[]
 
   private paramsCache: RegistryParameters | null = null
+  /** Genesis hash (base64) of the connected network, when there is no `algod`. */
+  private readonly genesisHashOf: (() => Promise<string | null>) | null
 
   constructor(args: {
     appId?: bigint | number | null
@@ -76,7 +78,9 @@ export class AsaMetadataRegistryRead {
     avmFactory?: ((appId: bigint) => AsaMetadataRegistryAvmRead) | null
     netauth?: string | null
     trustedVersions?: readonly (bigint | number)[]
+    genesisHash?: (() => Promise<string | null>) | null
   }) {
+    this.genesisHashOf = args.genesisHash ?? null
     this.appId = args.appId === undefined || args.appId === null ? null : asBigInt(args.appId, 'appId')
     this.algod = args.algod ?? null
     this.avmFactory = args.avmFactory ?? null
@@ -149,7 +153,8 @@ export class AsaMetadataRegistryRead {
   // ------------------------------------------------------------------
 
   private async genesisHash(): Promise<string | null> {
-    return this.algod === null ? null : await this.algod.getGenesisHashB64()
+    if (this.algod !== null) return await this.algod.getGenesisHashB64()
+    return this.genesisHashOf === null ? null : await this.genesisHashOf()
   }
 
   /** Explicit app id, else the configured one, else the deployment for the network. */

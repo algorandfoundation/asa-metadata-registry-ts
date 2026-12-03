@@ -57,6 +57,7 @@ export class AsaMetadataRegistry {
 
   private readonly algodReader: AlgodBoxReader | null
   private readonly baseGeneratedClient: AsaMetadataRegistryClient | null
+  private appClientAlgodReader: AlgodBoxReader | null | undefined
   private readonly generatedClientFactory: ((appId: bigint) => AsaMetadataRegistryClient) | null
   private readonly avmReaderFactory: ((appId: bigint) => AsaMetadataRegistryAvmRead) | null
   private readonly _write: AsaMetadataRegistryWrite | null
@@ -117,14 +118,19 @@ export class AsaMetadataRegistry {
       avmFactory: this.avmReaderFactory,
       netauth: this.config.netauth,
       trustedVersions: this.config.trustedVersions,
+      // Without `algod`, the reader knows the network from the app client
+      genesisHash: () => this.genesisHash(),
     })
   }
 
   /** Genesis hash (base64) of the connected network, if a client can tell. */
   private async genesisHash(): Promise<string | null> {
     if (this.algodReader) return await this.algodReader.getGenesisHashB64()
-    const algod = this.baseGeneratedClient?.algorand?.client?.algod
-    return algod ? await new AlgodBoxReader(algod).getGenesisHashB64() : null
+    if (this.appClientAlgodReader === undefined) {
+      const algod = this.baseGeneratedClient?.algorand?.client?.algod
+      this.appClientAlgodReader = algod ? new AlgodBoxReader(algod) : null
+    }
+    return (await this.appClientAlgodReader?.getGenesisHashB64()) ?? null
   }
 
   get write(): AsaMetadataRegistryWrite {

@@ -119,3 +119,4 @@ symbols, with async adaptations where needed.
   (the Python SDK follows in its next release).
 - Ahead of Python v2.1.0: the migration checks the `am` also for an ASA that is ARC-3 by its name or URL.
 - Ahead of Python v2.1.0: a sender that cannot spend the fee of the probe is probed with what it can spend.
+- Ahead of Python v2.1.0: without `algod`, the reader takes the network from the app client, for its URIs and trust checks.
