@@ -6,7 +6,7 @@
  */
 
 import { runInNewContext } from 'node:vm'
-import { describe, expect, test } from 'vitest'
+import { describe, expect, test, vi } from 'vitest'
 import {
   hasLoneSurrogate,
   integerLiteralValue,
@@ -246,6 +246,30 @@ describe('stringifyJsonStrict', () => {
 
   test('accepts surrogate pairs', () => {
     expect(stringifyJsonStrict({ a: '😀' })).toBe('{"a":"😀"}')
+  })
+
+  test('writes raw texts without the JSON source text extensions', () => {
+    // Engines without the reviver context and `JSON.rawJSON`: a decoded -0 and a bigint still round-trip
+    const parse = JSON.parse.bind(JSON)
+    type Reviver = (this: unknown, key: string, value: unknown) => unknown
+    vi.spyOn(JSON, 'parse').mockImplementation((text: string, reviver?: Reviver) =>
+      parse(
+        text,
+        reviver &&
+          function (this: unknown, k: string, v: unknown) {
+            return reviver.call(this, k, v)
+          },
+      ),
+    )
+    vi.stubGlobal('JSON', Object.assign(Object.create(JSON) as JSON, { rawJSON: undefined }))
+    try {
+      const text = '{"n":-0,"s":"-0","a":[-0,1]}'
+      expect(stringifyJsonStrict(parseJsonStrict(text).value)).toBe(text)
+      expect(stringifyJsonStrict({ big: 2n ** 64n - 1n, s: 'x' })).toBe('{"big":18446744073709551615,"s":"x"}')
+    } finally {
+      vi.unstubAllGlobals()
+      vi.restoreAllMocks()
+    }
   })
 
   test('applies toJSON before checking values', () => {

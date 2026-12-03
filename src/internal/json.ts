@@ -281,8 +281,12 @@ const isInexactIntegerNumber = (v: number): boolean =>
  *
  * @throws {TypeError} If the value is not JSON-serializable.
  */
-export const stringifyJsonStrict = (value: unknown): string | undefined =>
-  JSON.stringify(value, function (this: unknown, name: string, v: unknown) {
+export const stringifyJsonStrict = (value: unknown): string | undefined => {
+  // Without `JSON.rawJSON`, a raw text is written as a tagged string, untagged in the result
+  const json = JSON as Partial<JsonWithRawJson>
+  const tag = json.rawJSON === undefined ? `raw:${Math.random().toString(36).slice(2)}:` : undefined
+  const raw = (text: string): unknown => (tag === undefined ? json.rawJSON!(text) : tag + text)
+  const result = JSON.stringify(value, function (this: unknown, name: string, v: unknown) {
     // JSON.stringify unboxes wrapper objects only after the replacer runs: unbox them here, the same
     // way, so the checks below apply to the value it would write.
     v = unboxLikeJson(v)
@@ -295,14 +299,16 @@ export const stringifyJsonStrict = (value: unknown): string | undefined =>
     }
     if (typeof v === 'number') {
       const literal = decodedLiteral(this as object, name, v)
-      if (literal !== undefined) return (JSON as unknown as JsonWithRawJson).rawJSON(literal)
+      if (literal !== undefined) return raw(literal)
       if (isInexactIntegerNumber(v)) {
         throw new TypeError(
           `Integer ${String(v)} is outside the safe integer range, so a number may not hold it exactly: use a bigint`,
         )
       }
     }
-    if (typeof v === 'bigint') return (JSON as unknown as JsonWithRawJson).rawJSON(v.toString())
+    if (typeof v === 'bigint') return raw(v.toString())
     if (typeof v === 'string' && hasLoneSurrogate(v)) throw new TypeError('Strings MUST NOT contain lone surrogates')
     return v
   })
+  return tag === undefined ? result : result?.replace(new RegExp(`"${tag}([^"]*)"`, 'g'), '$1')
+}
