@@ -477,7 +477,7 @@ describe('asset metadata advanced', () => {
 
   test('from bytes with flags', () => {
     // Test fromBytes with custom flags.
-    const metadataBytes = new TextEncoder().encode('{"name":"Test"}')
+    const metadataBytes = new TextEncoder().encode('{"name":"Test","properties":{"arc-20":{"application-id":1}}}')
     const flags = new MetadataFlags({
       reversible: new ReversibleFlags({ arc20: true }),
       irreversible: new IrreversibleFlags({ arc3: true }),

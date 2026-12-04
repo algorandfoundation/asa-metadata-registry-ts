@@ -568,7 +568,7 @@ describe('asset metadata', () => {
 
   test('from json with flags', () => {
     // Test fromJson with flags.
-    const obj = { name: 'My Token' }
+    const obj = { name: 'My Token', properties: { 'arc-20': { 'application-id': 1 } } }
     const metadata = AssetMetadata.fromJson({
       assetId: 789n,
       jsonObj: obj,
@@ -580,6 +580,37 @@ describe('asset metadata', () => {
     expect(metadata.assetId).toBe(789n)
     expect(metadata.flags.reversible.arc20).toBe(true)
     expect(metadata.flags.irreversible.arc3).toBe(true)
+  })
+
+  test.each(['arc-20', 'arc-62'] as const)('from json flag without arc3 validates properties (%s)', (key) => {
+    // ARC-20/ARC-62 flags need a valid `properties` entry, also without ARC-3.
+    const flags = new MetadataFlags({
+      reversible: new ReversibleFlags({ arc20: key === 'arc-20', arc62: key === 'arc-62' }),
+      irreversible: IrreversibleFlags.empty(),
+    })
+    const jsonObj = { properties: { [key]: { 'application-id': 1 } } }
+    const metadata = AssetMetadata.fromJson({ assetId: 789n, jsonObj, flags })
+    expect(metadata.flags).toEqual(flags)
+    expect(AssetMetadata.fromBytes({ assetId: 789n, metadataBytes: metadata.body.rawBytes, flags }).flags).toEqual(
+      flags,
+    )
+
+    expect(() => AssetMetadata.fromJson({ assetId: 789n, jsonObj: { name: 'T' }, flags })).toThrow(
+      InvalidArc3PropertiesError,
+    )
+    const empty = new TextEncoder().encode('{}')
+    expect(() => AssetMetadata.fromBytes({ assetId: 789n, metadataBytes: empty, flags })).toThrow(
+      InvalidArc3PropertiesError,
+    )
+    // No JSON validation, no properties validation
+    AssetMetadata.fromBytes({ assetId: 789n, metadataBytes: empty, flags, validateJsonObject: false })
+  })
+
+  test('from bytes copies the buffer', () => {
+    const buffer = new TextEncoder().encode('{"name":"good"}')
+    const metadata = AssetMetadata.fromBytes({ assetId: 1n, metadataBytes: buffer })
+    buffer.set(new TextEncoder().encode('evil'), 9)
+    expect(new TextDecoder().decode(metadata.body.rawBytes)).toBe('{"name":"good"}')
   })
 
   test('from json with deprecated by', () => {

@@ -1,12 +1,13 @@
 /**
  * Strict JSON helpers that complement `JSON.parse` / `JSON.stringify` where Python's `json`
  * module (as configured by the Python SDK) is stricter: duplicate object names, lone UTF-16
- * surrogates and non-finite numbers are rejected, integer literals are read exactly, and decoded
- * number literals are written back verbatim.
+ * surrogates and numbers that are non-finite or out of the double range are rejected, integer
+ * literals are read exactly, and decoded number literals are written back verbatim.
  */
 
 const LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/
-const INTEGER_LITERAL_RE = /^-?(0|[1-9][0-9]*)$/
+// `-0` is not an integer literal: Python decodes it as `float`, since a JSON Uint64 has no sign
+const INTEGER_LITERAL_RE = /^(0|-?[1-9][0-9]*)$/
 
 /** True if the string contains an unpaired UTF-16 surrogate (only possible via `\uXXXX` escapes). */
 export const hasLoneSurrogate = (s: string): boolean => LONE_SURROGATE_RE.test(s)
@@ -18,13 +19,24 @@ export interface JsonTextScan {
   loneSurrogate: boolean
   /** Raw (untrimmed of inner whitespace) source text of each top-level object member value. */
   topLevelMembers: Map<string, string>
+  /** Source text of the number literals of the top-level object or array, by member name or index. */
+  numbers: NumberSources
 }
+
+/** Source text of the number literals of an object or array, nested as the document is. */
+export type NumberSources = Map<string, string | NumberSources>
 
 interface Frame {
   names: Set<string> | null
   memberName?: string
   valueStart?: number
+  /** Name or index of the member being scanned. */
+  key: string
+  numbers: NumberSources
 }
+
+const NUMBER_START_RE = /[-0-9]/
+const NUMBER_RE = /-?[0-9]+(?:\.[0-9]+)?(?:[eE][-+]?[0-9]+)?/y
 
 /**
  * Scan a JSON text that `JSON.parse` already accepted.
@@ -34,10 +46,19 @@ interface Frame {
 export const scanJsonText = (text: string): JsonTextScan => {
   const stack: Frame[] = []
   const topLevelMembers = new Map<string, string>()
+  let numbers: NumberSources = new Map()
   let duplicateName: string | undefined
   let loneSurrogate = false
   // Last structural token: '{', '[', ',', ':' or 'v' (end of a value)
   let prev = ''
+
+  const open = (names: Set<string> | null) => {
+    const frame: Frame = { names, key: '0', numbers: new Map() }
+    const parent = stack[stack.length - 1]
+    if (parent === undefined) numbers = frame.numbers
+    else parent.numbers.set(parent.key, frame.numbers)
+    stack.push(frame)
+  }
 
   const closeTopLevelMember = (end: number) => {
     const frame = stack[0]
@@ -61,19 +82,29 @@ export const scanJsonText = (text: string): JsonTextScan => {
       if (top?.names && (prev === '{' || prev === ',')) {
         if (top.names.has(value)) duplicateName ??= value
         top.names.add(value)
+        top.key = value
         if (stack.length === 1) top.memberName = value
       }
       prev = 'v'
       i = j + 1
       continue
     }
+    if (NUMBER_START_RE.test(c!)) {
+      NUMBER_RE.lastIndex = i
+      const source = NUMBER_RE.exec(text)![0]
+      const top = stack[stack.length - 1]
+      top?.numbers.set(top.key, source)
+      prev = 'v'
+      i += source.length
+      continue
+    }
     switch (c) {
       case '{':
-        stack.push({ names: new Set() })
+        open(new Set())
         prev = '{'
         break
       case '[':
-        stack.push({ names: null })
+        open(null)
         prev = '['
         break
       case '}':
@@ -82,10 +113,13 @@ export const scanJsonText = (text: string): JsonTextScan => {
         stack.pop()
         prev = 'v'
         break
-      case ',':
+      case ',': {
         closeTopLevelMember(i)
+        const top = stack[stack.length - 1]
+        if (top?.names === null) top.key = String(Number(top.key) + 1)
         prev = ','
         break
+      }
       case ':':
         if (stack.length === 1 && stack[0]?.names) stack[0].valueStart = i + 1
         prev = ':'
@@ -101,16 +135,11 @@ export const scanJsonText = (text: string): JsonTextScan => {
     i++
   }
 
-  return { duplicateName, loneSurrogate, topLevelMembers }
+  return { duplicateName, loneSurrogate, topLevelMembers, numbers }
 }
 
 /** Raw source text and value of the number members decoded by `parseJsonStrict`, and their getter if accessors. */
 const numberLiterals = new WeakMap<object, Map<string, { source: string; value: number; get?: () => number }>>()
-
-/** `JSON.parse` reviver context (source text access, Node >= 21). */
-interface ReviverContext {
-  source?: string
-}
 
 /** `JSON` with `JSON.rawJSON` (source text access, Node >= 21). */
 interface JsonWithRawJson {
@@ -153,7 +182,8 @@ const decodedLiteral = (holder: object, key: string, value: number): string | un
 }
 
 /**
- * Parse a JSON text rejecting duplicate object names (RFC 8259 interoperability).
+ * Parse a JSON text rejecting duplicate object names (RFC 8259 interoperability) and numbers out
+ * of the double range.
  *
  * The source text of number literals is recorded, so {@link jsonIntegerMember} can tell integer
  * literals from numbers with a fraction or exponent, and {@link stringifyJsonStrict} can write
@@ -162,20 +192,32 @@ const decodedLiteral = (holder: object, key: string, value: number): string | un
  * assigned to them (even an equal one); integers beyond 2^53, which JS numbers cannot hold
  * exactly, keep their text while their value is unchanged.
  *
- * @throws {SyntaxError} If the text is not valid JSON or has duplicate object names.
+ * @throws {SyntaxError} If the text is not valid JSON, has duplicate object names or a number out
+ * of the double range.
  * @returns The parsed value and the scan of the source text.
  */
 export const parseJsonStrict = (text: string): { value: unknown; scan: JsonTextScan } => {
-  const literals: [holder: object, key: string, source: string, value: number][] = []
-  const value: unknown = JSON.parse(text, function (this: object, key: string, v: unknown, context?: ReviverContext) {
-    if (typeof v === 'number' && context?.source !== undefined && literalMatters(context.source, v)) {
-      literals.push([this, key, context.source, v])
-    }
-    return v
-  })
+  const value: unknown = JSON.parse(text)
+  if (typeof value === 'number' && !Number.isFinite(value)) {
+    throw new SyntaxError(`JSON number '${text.trim()}' is out of range`)
+  }
+  // The source texts come from the scan, not from the engine (`JSON.parse` source text access)
   const scan = scanJsonText(text)
+  // First: with duplicate names, the scanned sources would not match the parsed members
   if (scan.duplicateName !== undefined) {
     throw new SyntaxError('Duplicate JSON object names are not allowed')
+  }
+  const literals: [holder: object, key: string, source: string, value: number][] = []
+  const pending: [holder: object, numbers: NumberSources][] =
+    typeof value === 'object' && value !== null ? [[value, scan.numbers]] : []
+  for (let frame = pending.pop(); frame !== undefined; frame = pending.pop()) {
+    const [holder, numbers] = frame
+    for (const [key, source] of numbers) {
+      const v = (holder as Record<string, unknown>)[key]
+      if (typeof source !== 'string') pending.push([v as object, source])
+      else if (!Number.isFinite(v)) throw new SyntaxError(`JSON number '${source}' is out of range`)
+      else if (literalMatters(source, v as number)) literals.push([holder, key, source, v as number])
+    }
   }
   for (const [holder, key, source, v] of literals) trackNumberLiteral(holder, key, source, v)
   return { value, scan }
@@ -194,7 +236,7 @@ export const parseJsonAllowNonFinite = (text: string): unknown =>
 
 /**
  * Exact integer value of a raw JSON value text, or `undefined` if it is not an integer literal
- * (e.g. a number with a fraction or exponent, which Python decodes as `float`).
+ * (e.g. `-0` or a number with a fraction or exponent, which Python decodes as `float`).
  */
 export const integerLiteralValue = (raw: string): bigint | undefined =>
   INTEGER_LITERAL_RE.test(raw) ? BigInt(raw) : undefined
@@ -272,8 +314,12 @@ const isInexactIntegerNumber = (v: number): boolean =>
  *
  * @throws {TypeError} If the value is not JSON-serializable.
  */
-export const stringifyJsonStrict = (value: unknown): string | undefined =>
-  JSON.stringify(value, function (this: unknown, name: string, v: unknown) {
+export const stringifyJsonStrict = (value: unknown): string | undefined => {
+  // Without `JSON.rawJSON`, a raw text is written as a tagged string, untagged in the result
+  const json = JSON as Partial<JsonWithRawJson>
+  const tag = json.rawJSON === undefined ? `raw:${Math.random().toString(36).slice(2)}:` : undefined
+  const raw = (text: string): unknown => (tag === undefined ? json.rawJSON!(text) : tag + text)
+  const result = JSON.stringify(value, function (this: unknown, name: string, v: unknown) {
     // JSON.stringify unboxes wrapper objects only after the replacer runs: unbox them here, the same
     // way, so the checks below apply to the value it would write.
     v = unboxLikeJson(v)
@@ -286,14 +332,25 @@ export const stringifyJsonStrict = (value: unknown): string | undefined =>
     }
     if (typeof v === 'number') {
       const literal = decodedLiteral(this as object, name, v)
-      if (literal !== undefined) return (JSON as unknown as JsonWithRawJson).rawJSON(literal)
+      if (literal !== undefined) return raw(literal)
       if (isInexactIntegerNumber(v)) {
         throw new TypeError(
           `Integer ${String(v)} is outside the safe integer range, so a number may not hold it exactly: use a bigint`,
         )
       }
     }
-    if (typeof v === 'bigint') return (JSON as unknown as JsonWithRawJson).rawJSON(v.toString())
-    if (typeof v === 'string' && hasLoneSurrogate(v)) throw new TypeError('Strings MUST NOT contain lone surrogates')
+    if (typeof v === 'bigint') return raw(v.toString())
+    if (typeof v === 'string') {
+      if (hasLoneSurrogate(v)) throw new TypeError('Strings MUST NOT contain lone surrogates')
+      if (tag !== undefined && v.startsWith(tag)) return raw(JSON.stringify(v))
+    }
     return v
   })
+  if (tag === undefined || result === undefined) return result
+  // Match whole string tokens (including escapes), and never replace object keys.
+  return result.replace(/"(?:\\.|[^"\\])*"/g, (token: string, offset: number) => {
+    if (result[offset + token.length] === ':') return token
+    const text = JSON.parse(token) as string
+    return text.startsWith(tag) ? text.slice(tag.length) : token
+  })
+}

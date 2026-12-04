@@ -10,18 +10,24 @@
 
 import { microAlgo } from '@algorandfoundation/algokit-utils'
 import type { TransactionSignerAccount } from '@algorandfoundation/algokit-utils/types/account'
+import type { AssetInformation } from '@algorandfoundation/algokit-utils/types/asset-manager'
 import type { SendParams } from '@algorandfoundation/algokit-utils/types/transaction'
+import { TransactionType } from 'algosdk'
+import { MAX_GROUP_SIZE } from '../constants.js'
 import * as flagConsts from '../flags.js'
 import {
+  AsaMetadataRegistryError,
   AsaNotFoundError,
   InvalidFlagIndexError,
   InvalidSliceError,
+  MetadataHashMismatchError,
   MetadataNotFoundError,
   MissingAppClientError,
 } from '../errors.js'
 import { AssetMetadata, MbrDelta, RegistryParameters } from '../models.js'
 import { asBigInt, toNumber } from '../internal/numbers.js'
-import { concatBytes, toBytes } from '../internal/bytes.js'
+import { bytesEqual, concatBytes, toBytes } from '../internal/bytes.js'
+import { computeArc3MetadataHash } from '../hashing.js'
 import { isNotFoundError } from '../internal/http.js'
 import {
   AsaMetadataRegistryClient,
@@ -33,23 +39,22 @@ import { parseMbrDelta, returnValues } from '../internal/avm.js'
 import {
   ARC3_PROPERTIES_FLAG_TO_KEY,
   decodeMetadataJson,
+  isArc3Asa,
   validateArc3Properties,
+  validateFlagProperties,
   validateArc3Schema,
   validateArc3Values,
 } from '../validation.js'
 import {
-  ARC89_CREATE_METADATA_FIXED_SIZE,
-  ARC89_EXTRA_PAYLOAD_FIXED_SIZE,
-  ARC89_REPLACE_METADATA_SLICE_FIXED_SIZE,
-  appArgsSurchargeFee,
   appendExtraPayload,
   appendExtraResources,
   boxIoExtraResources,
   chunksForSlice,
-  hashBudgetTxns,
   parseMetadataBox,
-  tailBudgetTxns,
 } from '../internal/writer.js'
+
+const FEE_USAGE_SCALE = 1_000_000n // `groupUsage` is in millionths of the min fee
+const FEE_PROBE_TXNS = 4 * MAX_GROUP_SIZE // min fees carried by the probing group
 
 // ---------------------------------------------------------------------------
 // Types
@@ -61,13 +66,19 @@ import {
  * Notes:
  * - Algorand supports *fee pooling* in groups; this SDK sets fee=0 on most txns
  *   and pools fees on the first app call via `staticFee`.
- * - The fee pool covers the group transactions, the opcode budget and MBR inner transactions,
- *   the `extraResources` calls needed for the Box I/O budget and the app args surcharge.
- * - `feePaddingTxns` adds extra min-fee units to the fee pool as a safety margin.
+ * - The fee pool is the fee simulate reports for the group (one simulate per build).
+ * - `feePaddingTxns` adds extra min-fee units to the fee pool, for what the unsigned probe
+ *   cannot see (signature surcharges, state changed before the send).
+ * - `feePool` (microAlgos) sets the fee pool as is and skips the simulate: for groups valid
+ *   only inside a larger group, which the caller sizes.
+ * - The groups carry no resource references: with `populateAppCallResources: false` the caller
+ *   must add them to the composer.
+ * - The MBR payment is built with the group: send it within the validity window.
  */
 export interface WriteOptions {
   extraResources: number
   feePaddingTxns: number
+  feePool?: number
   coverAppCallInnerTransactionFees: boolean
   populateAppCallResources: boolean
 }
@@ -79,6 +90,16 @@ export const writeOptionsDefault: Readonly<WriteOptions> = Object.freeze({
   coverAppCallInnerTransactionFees: true, // composer.send() options
   populateAppCallResources: true, // composer.send() options
 })
+
+/** The given write options, or the default ones; negative values are rejected. */
+const resolveOptions = (options?: WriteOptions): WriteOptions => {
+  const opt = options ?? writeOptionsDefault
+  if (opt.extraResources < 0 || opt.feePaddingTxns < 0) {
+    throw new RangeError('extraResources and feePaddingTxns must be >= 0')
+  }
+  if (opt.feePool !== undefined && opt.feePool < 0) throw new RangeError('feePool must be >= 0')
+  return opt
+}
 
 /*
  * Helper to build default send params from WriteOptions.
@@ -100,11 +121,36 @@ const getAsaParams = async (client: AsaMetadataRegistryClient, assetId: bigint |
   }
 }
 
-const validateArc3Decimals = async (client: AsaMetadataRegistryClient, metadata: AssetMetadata): Promise<void> => {
+/**
+ * Validate the ARC-3 `decimals` against the ASA, returning the ASA params if they were fetched.
+ * An ARC-20 Smart ASA has its own `decimals`, which may differ from the ones of its ASA.
+ */
+const validateArc3Decimals = async (
+  client: AsaMetadataRegistryClient,
+  metadata: AssetMetadata,
+  arc20: boolean,
+): Promise<AssetInformation | undefined> => {
   const bodyJson = metadata.body.json
-  if ('decimals' in bodyJson) {
-    const asaParams = await getAsaParams(client, metadata.assetId)
-    validateArc3Values(bodyJson, asaParams.decimals)
+  if (arc20) validateArc3Values(bodyJson, null)
+  if (arc20 || !('decimals' in bodyJson)) return undefined
+  const asaParams = await getAsaParams(client, metadata.assetId)
+  validateArc3Values(bodyJson, asaParams.decimals)
+  return asaParams
+}
+
+/** Raise unless `metadata` matches a nonzero ASA `am`, which the registry copies unchecked. */
+const verifyAsaAm = (asa: AssetInformation, metadata: AssetMetadata): void => {
+  const am = asa.metadataHash ?? new Uint8Array()
+  if (!am.some((b) => b !== 0)) return
+  metadata.computeMetadataHash({ asaAm: am }) // immutable; native non-ARC-3 hash
+  const arc3 =
+    metadata.isArc3Compliant ||
+    isArc3Asa({ name: asa.assetNameAsBytes ?? new Uint8Array(), url: asa.urlAsBytes ?? new Uint8Array() })
+  if (arc3 && !bytesEqual(computeArc3MetadataHash(metadata.body.rawBytes), am)) {
+    throw new MetadataHashMismatchError(
+      `ASA ${metadata.assetId} am does not match the ARC-3 hash of the metadata bytes; ` +
+        'pass the original file bytes, or verifyAm: false.',
+    )
   }
 }
 
@@ -118,7 +164,7 @@ const validateArc3Decimals = async (client: AsaMetadataRegistryClient, metadata:
  * This wraps the AlgoKit-generated ARC-56 AppClient to:
  *   - split metadata into payload chunks
  *   - build atomic groups (create/replace/delete + extra payload)
- *   - size the Box I/O and opcode budget resources and pool the fees
+ *   - size the Box I/O resources and pool the fees simulate reports
  */
 export class AsaMetadataRegistryWrite {
   public readonly client: AsaMetadataRegistryClient
@@ -150,35 +196,63 @@ export class AsaMetadataRegistryWrite {
     return this.client.newGroup()
   }
 
-  /** `[extraResources calls, budget inner txns]` to touch the current box of `assetId`. */
-  private async boxResources(
-    assetId: bigint | number,
-    args: { hashing: boolean; otherCalls?: number },
-  ): Promise<readonly [extraResources: number, budgetTxns: number]> {
+  /** `extraResources` calls to touch the current box of `assetId`. */
+  private async boxExtraResources(assetId: bigint | number): Promise<number> {
     const box = await parseMetadataBox(this.client, assetId)
-    if (box === null) return [0, 0]
-    const params = await this.getParams()
-    const extra = boxIoExtraResources(params.headerSize + box.body.size)
-    let budget = 0
-    if (args.hashing) {
-      budget = hashBudgetTxns(box.body.totalPages(params))
-      budget += tailBudgetTxns(extra + (args.otherCalls ?? 0))
-    }
-    return [extra, budget]
+    if (box === null) return 0
+    return boxIoExtraResources((await this.getParams()).headerSize + box.body.size)
   }
 
-  private async mbrDeltaPayment(args: { assetManager: TransactionSignerAccount; metadata: AssetMetadata }) {
-    // Determine MBR delta via on-chain getter (simulate).
-    const mbrDelta = await new AsaMetadataRegistryAvmRead({ client: this.client }).arc89GetMetadataMbrDelta({
-      assetId: args.metadata.assetId,
-      newSize: args.metadata.body.size,
+  /** MicroAlgos the fee payer of `group` can spend on fees, after the payments it makes in the group. */
+  private async affordableFee(group: AsaMetadataRegistryComposer<unknown[]>): Promise<number> {
+    const { transactions } = await (await group.composer()).buildTransactions()
+    const payer = transactions.find((txn) => txn.type === TransactionType.appl)!.sender
+    const account = await this.client.algorand.account.getInformation(payer)
+    const paid = transactions
+      .filter((txn) => txn.payment !== undefined && txn.sender.equals(payer))
+      .reduce((sum, txn) => sum + txn.payment!.amount, 0n)
+    return Number(account.balance.microAlgo - account.minBalance.microAlgo - paid)
+  }
+
+  /** Build the group with the fee simulate reports for it (`groupUsage`). */
+  private async sized(
+    build: (feePool: number) => Promise<AsaMetadataRegistryComposer<unknown[]>>,
+    options: WriteOptions,
+  ): Promise<AsaMetadataRegistryComposer<unknown[]>> {
+    if (options.feePool !== undefined) return await build(options.feePool)
+    const minFee = await this.minFee()
+    const probeFee = FEE_PROBE_TXNS * minFee
+    const simulate = async (feePool: number) =>
+      await (await build(feePool)).simulate({ allowUnnamedResources: true, skipSignatures: true })
+    const { simulateResponse } = await simulate(probeFee).catch(async (ex: unknown) => {
+      // Simulate checks the balances: a sender that cannot spend the probe fee gets what it can spend
+      const affordable = await this.affordableFee(await build(0))
+      if (affordable <= 0 || affordable >= probeFee) throw ex
+      return await simulate(affordable).catch(() => {
+        throw ex
+      })
     })
-    const payAmount = mbrDelta.isPositive ? BigInt(mbrDelta.amount) : 0n
-    // Build payment txn for MBR delta (fee pooled).
+    const usage = simulateResponse.txnGroups[0]?.groupUsage
+    if (usage === undefined) throw new AsaMetadataRegistryError('simulate did not report the group usage')
+    const fee = (BigInt(minFee) * BigInt(usage) + FEE_USAGE_SCALE - 1n) / FEE_USAGE_SCALE
+    return await build(Number(fee) + options.feePaddingTxns * minFee)
+  }
+
+  /** MBR Delta to pay for `metadata`, via the on-chain getter (simulate). */
+  private async mbrDeltaAmount(metadata: AssetMetadata): Promise<bigint> {
+    const mbrDelta = await new AsaMetadataRegistryAvmRead({ client: this.client }).arc89GetMetadataMbrDelta({
+      assetId: metadata.assetId,
+      newSize: metadata.body.size,
+    })
+    return mbrDelta.isPositive ? BigInt(mbrDelta.amount) : 0n
+  }
+
+  /** Build the payment txn for the MBR Delta (fee pooled). */
+  private async mbrDeltaPayment(assetManager: TransactionSignerAccount, amount: bigint) {
     return await this.client.algorand.createTransaction.payment({
-      sender: args.assetManager.addr,
+      sender: assetManager.addr,
       receiver: this.client.appAddress,
-      amount: microAlgo(asBigInt(payAmount, 'amountMicroAlgos')),
+      amount: microAlgo(asBigInt(amount, 'amountMicroAlgos')),
       staticFee: microAlgo(0),
     })
   }
@@ -197,64 +271,49 @@ export class AsaMetadataRegistryWrite {
     metadata: AssetMetadata
     options?: WriteOptions
   }): Promise<AsaMetadataRegistryComposer<unknown[]>> {
-    const opt = args.options ?? writeOptionsDefault
+    const opt = resolveOptions(args.options)
     const { metadata } = args
     const params = await this.getParams()
 
+    metadata.body.validateSize(params)
     const chunks = metadata.body.chunkedPayload(params)
     const ioExtra = boxIoExtraResources(params.headerSize + metadata.body.size, chunks.length - 1)
 
-    const mbrPayment = await this.mbrDeltaPayment({ assetManager: args.assetManager, metadata })
+    const payAmount = await this.mbrDeltaAmount(metadata)
 
-    const minFee = await this.minFee()
-    const nonEmpty = metadata.isEmpty ? 0 : 1
-    // Calculate transaction count for fee pooling
-    let baseTxnCount =
-      1 + // main app call (arc89CreateMetadata)
-      (chunks.length - 1) + // extra payload calls
-      1 + // MBR payment transaction
-      ioExtra +
-      opt.extraResources // optional extra resources
+    const build = async (feePool: number) => {
+      const mbrPayment = await this.mbrDeltaPayment(args.assetManager, payAmount)
+      const composer = this.newGroup()
+      composer.arc89CreateMetadata({
+        args: {
+          assetId: metadata.assetId,
+          reversibleFlags: metadata.flags.reversibleByte,
+          irreversibleFlags: metadata.flags.irreversibleByte,
+          metadataSize: metadata.body.size,
+          payload: chunks[0]!,
+          mbrDeltaPayment: mbrPayment,
+        },
+        sender: args.assetManager.addr,
+        signer: args.assetManager.signer,
+        staticFee: microAlgo(feePool),
+      })
 
-    // Opcode budget inner transactions: metadata hashing, native Asset URL check, tail
-    baseTxnCount += nonEmpty + (metadata.isArc89Native ? 1 : 0)
-    baseTxnCount += tailBudgetTxns(chunks.length - 1 + ioExtra + opt.extraResources + nonEmpty)
-
-    // Calculate total fee pool including padding
-    const appArgsSizes = [
-      ARC89_CREATE_METADATA_FIXED_SIZE + chunks[0]!.length,
-      ...chunks.slice(1).map((chunk) => ARC89_EXTRA_PAYLOAD_FIXED_SIZE + chunk.length),
-    ]
-    const feePool = (baseTxnCount + opt.feePaddingTxns) * minFee + appArgsSurchargeFee(minFee, appArgsSizes)
-
-    const composer = this.newGroup()
-    composer.arc89CreateMetadata({
-      args: {
+      appendExtraPayload(composer, {
         assetId: metadata.assetId,
-        reversibleFlags: metadata.flags.reversibleByte,
-        irreversibleFlags: metadata.flags.irreversibleByte,
-        metadataSize: metadata.body.size,
-        payload: chunks[0]!,
-        mbrDeltaPayment: mbrPayment,
-      },
-      sender: args.assetManager.addr,
-      signer: args.assetManager.signer,
-      staticFee: microAlgo(feePool),
-    })
+        chunks,
+        sender: args.assetManager.addr,
+        signer: args.assetManager.signer,
+      })
 
-    appendExtraPayload(composer, {
-      assetId: metadata.assetId,
-      chunks,
-      sender: args.assetManager.addr,
-      signer: args.assetManager.signer,
-    })
+      appendExtraResources(composer, {
+        count: ioExtra + opt.extraResources,
+        sender: args.assetManager.addr,
+        signer: args.assetManager.signer,
+      })
+      return composer
+    }
 
-    appendExtraResources(composer, {
-      count: ioExtra + opt.extraResources + nonEmpty,
-      sender: args.assetManager.addr,
-      signer: args.assetManager.signer,
-    })
-    return composer
+    return await this.sized(build, opt)
   }
 
   /**
@@ -271,7 +330,7 @@ export class AsaMetadataRegistryWrite {
     options?: WriteOptions
     assumeCurrentSize?: number | null
   }): Promise<AsaMetadataRegistryComposer<unknown[]>> {
-    const opt = args.options ?? writeOptionsDefault
+    const opt = resolveOptions(args.options)
     const avm = new AsaMetadataRegistryAvmRead({ client: this.client })
 
     let currentSize = args.assumeCurrentSize ?? null
@@ -300,57 +359,40 @@ export class AsaMetadataRegistryWrite {
   }): Promise<AsaMetadataRegistryComposer<unknown[]>> {
     const { metadata, options } = args
     const params = await this.getParams()
+    metadata.body.validateSize(params)
     const chunks = metadata.body.chunkedPayload(params)
-    const equalSize = metadata.body.size === args.currentSize
     // The whole existing box is touched (resize), size the I/O budget on it.
     const ioExtra = boxIoExtraResources(params.headerSize + args.currentSize, chunks.length - 1)
 
-    const minFee = await this.minFee()
-    const nonEmpty = metadata.isEmpty ? 0 : 1
-    let baseTxnCount =
-      1 + // main app call (arc89ReplaceMetadata)
-      (chunks.length - 1) + // extra payload calls
-      ioExtra +
-      options.extraResources + // optional extra resources
-      nonEmpty + // extraResources call
-      nonEmpty + // hash-budget inner transaction
-      tailBudgetTxns(chunks.length - 1 + ioExtra + options.extraResources + nonEmpty)
+    const build = async (feePool: number) => {
+      const composer = this.newGroup()
+      composer.arc89ReplaceMetadata({
+        args: {
+          assetId: metadata.assetId,
+          metadataSize: metadata.body.size,
+          payload: chunks[0]!,
+        },
+        sender: args.assetManager.addr,
+        signer: args.assetManager.signer,
+        staticFee: microAlgo(feePool),
+      })
 
-    // MBR refund inner payment transaction (only when size is smaller, not equal)
-    if (!equalSize) baseTxnCount += 1
-
-    // Calculate total fee pool including padding
-    const appArgsSizes = [
-      ARC89_REPLACE_METADATA_SLICE_FIXED_SIZE + chunks[0]!.length,
-      ...chunks.slice(1).map((chunk) => ARC89_EXTRA_PAYLOAD_FIXED_SIZE + chunk.length),
-    ]
-    const feePool = (baseTxnCount + options.feePaddingTxns) * minFee + appArgsSurchargeFee(minFee, appArgsSizes)
-
-    const composer = this.newGroup()
-    composer.arc89ReplaceMetadata({
-      args: {
+      appendExtraPayload(composer, {
         assetId: metadata.assetId,
-        metadataSize: metadata.body.size,
-        payload: chunks[0]!,
-      },
-      sender: args.assetManager.addr,
-      signer: args.assetManager.signer,
-      staticFee: microAlgo(feePool),
-    })
+        chunks,
+        sender: args.assetManager.addr,
+        signer: args.assetManager.signer,
+      })
 
-    appendExtraPayload(composer, {
-      assetId: metadata.assetId,
-      chunks,
-      sender: args.assetManager.addr,
-      signer: args.assetManager.signer,
-    })
+      appendExtraResources(composer, {
+        count: ioExtra + options.extraResources,
+        sender: args.assetManager.addr,
+        signer: args.assetManager.signer,
+      })
+      return composer
+    }
 
-    appendExtraResources(composer, {
-      count: ioExtra + options.extraResources + nonEmpty,
-      sender: args.assetManager.addr,
-      signer: args.assetManager.signer,
-    })
-    return composer
+    return await this.sized(build, options)
   }
 
   private async buildReplaceLarger(args: {
@@ -360,56 +402,43 @@ export class AsaMetadataRegistryWrite {
   }): Promise<AsaMetadataRegistryComposer<unknown[]>> {
     const { metadata, options } = args
     const params = await this.getParams()
+    metadata.body.validateSize(params)
     const chunks = metadata.body.chunkedPayload(params)
     const ioExtra = boxIoExtraResources(params.headerSize + metadata.body.size, chunks.length - 1)
 
-    const mbrPayment = await this.mbrDeltaPayment({ assetManager: args.assetManager, metadata })
+    const payAmount = await this.mbrDeltaAmount(metadata)
 
-    const minFee = await this.minFee()
-    const nonEmpty = metadata.isEmpty ? 0 : 1
-    const txnCount =
-      1 + // main app call (arc89ReplaceMetadataLarger)
-      (chunks.length - 1) + // extra payload calls
-      1 + // MBR payment transaction
-      ioExtra +
-      options.extraResources + // optional extra resources
-      nonEmpty + // extraResources call
-      nonEmpty + // hash-budget inner transaction
-      tailBudgetTxns(chunks.length - 1 + ioExtra + options.extraResources + nonEmpty)
+    const build = async (feePool: number) => {
+      const mbrPayment = await this.mbrDeltaPayment(args.assetManager, payAmount)
+      const composer = this.newGroup()
+      composer.arc89ReplaceMetadataLarger({
+        args: {
+          assetId: metadata.assetId,
+          metadataSize: metadata.body.size,
+          payload: chunks[0]!,
+          mbrDeltaPayment: mbrPayment,
+        },
+        sender: args.assetManager.addr,
+        signer: args.assetManager.signer,
+        staticFee: microAlgo(feePool),
+      })
 
-    // Calculate total fee pool including padding
-    const appArgsSizes = [
-      ARC89_REPLACE_METADATA_SLICE_FIXED_SIZE + chunks[0]!.length,
-      ...chunks.slice(1).map((chunk) => ARC89_EXTRA_PAYLOAD_FIXED_SIZE + chunk.length),
-    ]
-    const feePool = (txnCount + options.feePaddingTxns) * minFee + appArgsSurchargeFee(minFee, appArgsSizes)
-
-    const composer = this.newGroup()
-    composer.arc89ReplaceMetadataLarger({
-      args: {
+      appendExtraPayload(composer, {
         assetId: metadata.assetId,
-        metadataSize: metadata.body.size,
-        payload: chunks[0]!,
-        mbrDeltaPayment: mbrPayment,
-      },
-      sender: args.assetManager.addr,
-      signer: args.assetManager.signer,
-      staticFee: microAlgo(feePool),
-    })
+        chunks,
+        sender: args.assetManager.addr,
+        signer: args.assetManager.signer,
+      })
 
-    appendExtraPayload(composer, {
-      assetId: metadata.assetId,
-      chunks,
-      sender: args.assetManager.addr,
-      signer: args.assetManager.signer,
-    })
+      appendExtraResources(composer, {
+        count: ioExtra + options.extraResources,
+        sender: args.assetManager.addr,
+        signer: args.assetManager.signer,
+      })
+      return composer
+    }
 
-    appendExtraResources(composer, {
-      count: ioExtra + options.extraResources + nonEmpty,
-      sender: args.assetManager.addr,
-      signer: args.assetManager.signer,
-    })
-    return composer
+    return await this.sized(build, options)
   }
 
   /**
@@ -428,58 +457,47 @@ export class AsaMetadataRegistryWrite {
     options?: WriteOptions
   }): Promise<AsaMetadataRegistryComposer<unknown[]>> {
     if (!Number.isInteger(args.offset)) throw new TypeError('offset must be an integer')
-    const opt = args.options ?? writeOptionsDefault
+    const opt = resolveOptions(args.options)
     const params = await this.getParams()
     const payloadBytes = toBytes(args.payload, 'payload')
 
     const chunks = chunksForSlice(payloadBytes, params.replacePayloadMaxSize)
-    const [boxIoExtra, budget] = await this.boxResources(args.assetId, {
-      hashing: true,
-      otherCalls: chunks.length - 1 + opt.extraResources,
-    })
-    const ioExtra = Math.max(0, boxIoExtra - (chunks.length - 1))
+    const ioExtra = Math.max(0, (await this.boxExtraResources(args.assetId)) - (chunks.length - 1))
 
-    const minFee = await this.minFee()
-    const txnCount =
-      chunks.length + // main app calls (arc89ReplaceMetadataSlice)
-      budget * chunks.length + // hash recomputed by every slice call
-      ioExtra +
-      opt.extraResources // optional extra resources
+    const build = async (feePool: number) => {
+      const composer = this.newGroup()
 
-    // Calculate total fee pool including padding
-    const appArgsSizes = chunks.map((chunk) => ARC89_REPLACE_METADATA_SLICE_FIXED_SIZE + chunk.length)
-    const feePool = (txnCount + opt.feePaddingTxns) * minFee + appArgsSurchargeFee(minFee, appArgsSizes)
-
-    const composer = this.newGroup()
-
-    // First call pays pooled fees.
-    composer.arc89ReplaceMetadataSlice({
-      args: { assetId: args.assetId, offset: args.offset, payload: chunks[0]! },
-      sender: args.assetManager.addr,
-      signer: args.assetManager.signer,
-      staticFee: microAlgo(feePool),
-    })
-
-    // Subsequent calls have 0 fee.
-    for (let i = 1; i < chunks.length; i++) {
+      // First call pays pooled fees.
       composer.arc89ReplaceMetadataSlice({
-        args: {
-          assetId: args.assetId,
-          offset: args.offset + i * params.replacePayloadMaxSize,
-          payload: chunks[i]!,
-        },
+        args: { assetId: args.assetId, offset: args.offset, payload: chunks[0]! },
         sender: args.assetManager.addr,
         signer: args.assetManager.signer,
-        staticFee: microAlgo(0),
+        staticFee: microAlgo(feePool),
       })
+
+      // Subsequent calls have 0 fee.
+      for (let i = 1; i < chunks.length; i++) {
+        composer.arc89ReplaceMetadataSlice({
+          args: {
+            assetId: args.assetId,
+            offset: args.offset + i * params.replacePayloadMaxSize,
+            payload: chunks[i]!,
+          },
+          sender: args.assetManager.addr,
+          signer: args.assetManager.signer,
+          staticFee: microAlgo(0),
+        })
+      }
+
+      appendExtraResources(composer, {
+        count: ioExtra + opt.extraResources,
+        sender: args.assetManager.addr,
+        signer: args.assetManager.signer,
+      })
+      return composer
     }
 
-    appendExtraResources(composer, {
-      count: ioExtra + opt.extraResources,
-      sender: args.assetManager.addr,
-      signer: args.assetManager.signer,
-    })
-    return composer
+    return await this.sized(build, opt)
   }
 
   /** Build (but do not send) an ARC-89 delete metadata group. */
@@ -488,32 +506,26 @@ export class AsaMetadataRegistryWrite {
     assetId: bigint | number
     options?: WriteOptions
   }): Promise<AsaMetadataRegistryComposer<unknown[]>> {
-    const opt = args.options ?? writeOptionsDefault
-    const [ioExtra] = await this.boxResources(args.assetId, { hashing: false })
+    const opt = resolveOptions(args.options)
+    const ioExtra = await this.boxExtraResources(args.assetId)
 
-    const minFee = await this.minFee()
-    const txnCount =
-      1 + // main app call (arc89DeleteMetadata)
-      1 + // MBR refund inner payment transaction
-      ioExtra +
-      opt.extraResources // optional extra resources
+    const build = async (feePool: number) => {
+      const composer = this.newGroup()
+      composer.arc89DeleteMetadata({
+        args: { assetId: args.assetId },
+        sender: args.assetManager.addr,
+        signer: args.assetManager.signer,
+        staticFee: microAlgo(feePool),
+      })
+      appendExtraResources(composer, {
+        count: ioExtra + opt.extraResources,
+        sender: args.assetManager.addr,
+        signer: args.assetManager.signer,
+      })
+      return composer
+    }
 
-    // Calculate total fee pool including padding
-    const feePool = (txnCount + opt.feePaddingTxns) * minFee
-
-    const composer = this.newGroup()
-    composer.arc89DeleteMetadata({
-      args: { assetId: args.assetId },
-      sender: args.assetManager.addr,
-      signer: args.assetManager.signer,
-      staticFee: microAlgo(feePool),
-    })
-    appendExtraResources(composer, {
-      count: ioExtra + opt.extraResources,
-      sender: args.assetManager.addr,
-      signer: args.assetManager.signer,
-    })
-    return composer
+    return await this.sized(build, opt)
   }
 
   // ------------------------------------------------------------------
@@ -544,9 +556,14 @@ export class AsaMetadataRegistryWrite {
     options?: WriteOptions
     sendParams?: SendParams | null
     validateArc3?: boolean
+    verifyAm?: boolean
   }): Promise<MbrDelta> {
+    let asaParams: AssetInformation | undefined
     if (args.validateArc3 ?? true) {
-      await validateArc3Decimals(this.client, args.metadata)
+      asaParams = await validateArc3Decimals(this.client, args.metadata, args.metadata.isArc20SmartAsa)
+    }
+    if (args.verifyAm ?? true) {
+      verifyAsaAm(asaParams ?? (await getAsaParams(this.client, args.metadata.assetId)), args.metadata)
     }
 
     const composer = await this.buildCreateMetadataGroup({
@@ -573,7 +590,14 @@ export class AsaMetadataRegistryWrite {
     validateArc3?: boolean
   }): Promise<MbrDelta> {
     if (args.validateArc3 ?? true) {
-      await validateArc3Decimals(this.client, args.metadata)
+      // The Flags of the record stay: the new body must still honour them
+      const box = await parseMetadataBox(this.client, args.metadata.assetId)
+      await validateArc3Decimals(this.client, args.metadata, box?.header.flags.reversible.arc20 ?? false)
+      if (box !== null) {
+        const bodyJson = args.metadata.body.json
+        validateFlagProperties(bodyJson, box.header.flags)
+        if (box.header.flags.irreversible.arc3) validateArc3Schema(bodyJson)
+      }
     }
 
     const composer = await this.buildReplaceMetadataGroup({
@@ -595,7 +619,8 @@ export class AsaMetadataRegistryWrite {
    * Replace a slice of the on-chain metadata.
    *
    * With `validate` (default), the complete post-replacement Metadata is validated client side,
-   * as ARC-89 requires: it must decode to a JSON object (and match the ARC-3 schema if flagged).
+   * as ARC-89 requires: it must decode to a JSON object, keep the `properties` of the ARC-20/ARC-62
+   * flags of the record, and match the ARC-3 schema if flagged.
    *
    * @throws {TypeError} If `offset` is not an integer.
    * @throws {MetadataNotFoundError} If the Asset has no metadata (with `validate`).
@@ -622,6 +647,7 @@ export class AsaMetadataRegistryWrite {
       }
       const newBody = concatBytes([body.slice(0, args.offset), payload, body.slice(args.offset + payload.length)])
       const obj = decodeMetadataJson(newBody)
+      validateFlagProperties(obj, box.header.flags)
       if (box.header.flags.irreversible.arc3) validateArc3Schema(obj)
     }
 
@@ -677,32 +703,30 @@ export class AsaMetadataRegistryWrite {
 
     if (args.value && args.flagIndex in ARC3_PROPERTIES_FLAG_TO_KEY) {
       const box = await parseMetadataBox(this.client, args.assetId)
-      if (box !== null && box.header.flags.irreversible.arc3) {
+      if (box !== null) {
         validateArc3Properties(box.body.json, ARC3_PROPERTIES_FLAG_TO_KEY[args.flagIndex]!)
       }
     }
 
-    const opt = args.options ?? writeOptionsDefault
-    const [ioExtra, budget] = await this.boxResources(args.assetId, {
-      hashing: true,
-      otherCalls: opt.extraResources,
-    })
+    const opt = resolveOptions(args.options)
+    const ioExtra = await this.boxExtraResources(args.assetId)
 
-    const minFee = await this.minFee()
-    const feePool = (1 + budget + ioExtra + opt.extraResources + opt.feePaddingTxns) * minFee
-
-    const composer = this.newGroup()
-    composer.arc89SetReversibleFlag({
-      args: { assetId: args.assetId, flag: args.flagIndex, value: args.value },
-      sender: args.assetManager.addr,
-      signer: args.assetManager.signer,
-      staticFee: microAlgo(feePool),
-    })
-    appendExtraResources(composer, {
-      count: ioExtra + opt.extraResources,
-      sender: args.assetManager.addr,
-      signer: args.assetManager.signer,
-    })
+    const build = async (feePool: number) => {
+      const composer = this.newGroup()
+      composer.arc89SetReversibleFlag({
+        args: { assetId: args.assetId, flag: args.flagIndex, value: args.value },
+        sender: args.assetManager.addr,
+        signer: args.assetManager.signer,
+        staticFee: microAlgo(feePool),
+      })
+      appendExtraResources(composer, {
+        count: ioExtra + opt.extraResources,
+        sender: args.assetManager.addr,
+        signer: args.assetManager.signer,
+      })
+      return composer
+    }
+    const composer = await this.sized(build, opt)
 
     const sendParams = args.sendParams ?? createSendParams(opt)
     await composer.send(sendParams)
@@ -720,27 +744,25 @@ export class AsaMetadataRegistryWrite {
         `Invalid irreversible flag index: ${args.flagIndex}, must be in [2, 6]. Flags 0, 1 are creation only. Flag 7 is reserved to set_immutable.`,
       )
     }
-    const opt = args.options ?? writeOptionsDefault
-    const [ioExtra, budget] = await this.boxResources(args.assetId, {
-      hashing: true,
-      otherCalls: opt.extraResources,
-    })
+    const opt = resolveOptions(args.options)
+    const ioExtra = await this.boxExtraResources(args.assetId)
 
-    const minFee = await this.minFee()
-    const feePool = (1 + budget + ioExtra + opt.extraResources + opt.feePaddingTxns) * minFee
-
-    const composer = this.newGroup()
-    composer.arc89SetIrreversibleFlag({
-      args: { assetId: args.assetId, flag: args.flagIndex },
-      sender: args.assetManager.addr,
-      signer: args.assetManager.signer,
-      staticFee: microAlgo(feePool),
-    })
-    appendExtraResources(composer, {
-      count: ioExtra + opt.extraResources,
-      sender: args.assetManager.addr,
-      signer: args.assetManager.signer,
-    })
+    const build = async (feePool: number) => {
+      const composer = this.newGroup()
+      composer.arc89SetIrreversibleFlag({
+        args: { assetId: args.assetId, flag: args.flagIndex },
+        sender: args.assetManager.addr,
+        signer: args.assetManager.signer,
+        staticFee: microAlgo(feePool),
+      })
+      appendExtraResources(composer, {
+        count: ioExtra + opt.extraResources,
+        sender: args.assetManager.addr,
+        signer: args.assetManager.signer,
+      })
+      return composer
+    }
+    const composer = await this.sized(build, opt)
 
     const sendParams = args.sendParams ?? createSendParams(opt)
     await composer.send(sendParams)
@@ -752,27 +774,25 @@ export class AsaMetadataRegistryWrite {
     options?: WriteOptions
     sendParams?: SendParams | null
   }): Promise<void> {
-    const opt = args.options ?? writeOptionsDefault
-    const [ioExtra, budget] = await this.boxResources(args.assetId, {
-      hashing: true,
-      otherCalls: opt.extraResources,
-    })
+    const opt = resolveOptions(args.options)
+    const ioExtra = await this.boxExtraResources(args.assetId)
 
-    const minFee = await this.minFee()
-    const feePool = (1 + budget + ioExtra + opt.extraResources + opt.feePaddingTxns) * minFee
-
-    const composer = this.newGroup()
-    composer.arc89SetImmutable({
-      args: { assetId: args.assetId },
-      sender: args.assetManager.addr,
-      signer: args.assetManager.signer,
-      staticFee: microAlgo(feePool),
-    })
-    appendExtraResources(composer, {
-      count: ioExtra + opt.extraResources,
-      sender: args.assetManager.addr,
-      signer: args.assetManager.signer,
-    })
+    const build = async (feePool: number) => {
+      const composer = this.newGroup()
+      composer.arc89SetImmutable({
+        args: { assetId: args.assetId },
+        sender: args.assetManager.addr,
+        signer: args.assetManager.signer,
+        staticFee: microAlgo(feePool),
+      })
+      appendExtraResources(composer, {
+        count: ioExtra + opt.extraResources,
+        sender: args.assetManager.addr,
+        signer: args.assetManager.signer,
+      })
+      return composer
+    }
+    const composer = await this.sized(build, opt)
     const sendParams = args.sendParams ?? createSendParams(opt)
     await composer.send(sendParams)
   }
@@ -784,24 +804,25 @@ export class AsaMetadataRegistryWrite {
     options?: WriteOptions
     sendParams?: SendParams | null
   }): Promise<void> {
-    const opt = args.options ?? writeOptionsDefault
-    const [ioExtra, budget] = await this.boxResources(args.assetId, { hashing: false })
+    const opt = resolveOptions(args.options)
+    const ioExtra = await this.boxExtraResources(args.assetId)
 
-    const minFee = await this.minFee()
-    const feePool = (1 + budget + ioExtra + opt.extraResources + opt.feePaddingTxns) * minFee
-
-    const composer = this.newGroup()
-    composer.arc89MigrateMetadata({
-      args: { assetId: args.assetId, newRegistryId: args.newRegistryId },
-      sender: args.assetManager.addr,
-      signer: args.assetManager.signer,
-      staticFee: microAlgo(feePool),
-    })
-    appendExtraResources(composer, {
-      count: ioExtra + opt.extraResources,
-      sender: args.assetManager.addr,
-      signer: args.assetManager.signer,
-    })
+    const build = async (feePool: number) => {
+      const composer = this.newGroup()
+      composer.arc89MigrateMetadata({
+        args: { assetId: args.assetId, newRegistryId: args.newRegistryId },
+        sender: args.assetManager.addr,
+        signer: args.assetManager.signer,
+        staticFee: microAlgo(feePool),
+      })
+      appendExtraResources(composer, {
+        count: ioExtra + opt.extraResources,
+        sender: args.assetManager.addr,
+        signer: args.assetManager.signer,
+      })
+      return composer
+    }
+    const composer = await this.sized(build, opt)
     const sendParams = args.sendParams ?? createSendParams(opt)
     await composer.send(sendParams)
   }

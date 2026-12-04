@@ -131,9 +131,9 @@ describe('default deployments', () => {
   })
 
   test('testnet registry app id (TS-only)', () => {
-    // Pin the ARC-89 v1.0.0 TestNet deployment.
-    expect(TESTNET_ASA_METADATA_REGISTRY_APP_ID).toBe(772_968_354)
-    expect(DEFAULT_DEPLOYMENTS.testnet.appId).toBe(772_968_354)
+    // Pin the ARC-89 v2.0.0 TestNet deployment.
+    expect(TESTNET_ASA_METADATA_REGISTRY_APP_ID).toBe(778_764_613)
+    expect(DEFAULT_DEPLOYMENTS.testnet.appId).toBe(778_764_613)
   })
 })
 

@@ -11,13 +11,13 @@ import type { TransactionSignerAccount } from '@algorandfoundation/algokit-utils
 import type { Transaction } from 'algosdk'
 import { ARC2_ARC_NUMBER, ARC2_DATA_FORMAT_JSON, MAX_GROUP_SIZE, MAX_METADATA_SIZE } from './constants.js'
 import { Arc90Compliance, Arc90Uri, b64Decode } from './codec.js'
-import { MetadataHashMismatchError, MissingAppClientError } from './errors.js'
+import { AsaNotFoundError, MetadataHashMismatchError, MissingAppClientError } from './errors.js'
 import { MASK_IRR_IMMUTABLE } from './bitmasks.js'
 import { computeArc3MetadataHash } from './hashing.js'
-import { AssetMetadata, MetadataBody, MetadataFlags } from './models.js'
-import { decodeMetadataJson } from './validation.js'
+import { AssetMetadata, MetadataFlags } from './models.js'
 import { bytesEqual, concatBytes } from './internal/bytes.js'
 import type { AsaMetadataRegistry } from './registry.js'
+import { isArc3Asa } from './validation.js'
 import { AsaMetadataRegistryWrite } from './write/writer.js'
 
 // ---------------------------------------------------------------------------
@@ -97,12 +97,12 @@ const isZeroOrEmptyAm = (am: Uint8Array): boolean => am.length === 0 || (am.leng
  *
  * Enforces ARC-90 rule that ARC-3 must be the sole compliance fragment.
  */
-export function deriveMigrationUri(args: {
+export async function deriveMigrationUri(args: {
   registry: AsaMetadataRegistry
   assetId: bigint | number
   arc3: boolean
-}): string {
-  const base = args.registry.arc90Uri({ assetId: args.assetId })
+}): Promise<string> {
+  const base = await args.registry.arc90Uri({ assetId: args.assetId })
   return new Arc90Uri({
     netauth: base.netauth,
     appId: base.appId,
@@ -117,7 +117,7 @@ export function deriveMigrationUri(args: {
  * informational ARC-2 announcement is sent only if `publishArc2Message` is true.
  *
  * Pass the original file bytes (`Uint8Array`) to store them verbatim (an object is re-encoded
- * compactly). When the ASA has a nonzero `am` and is ARC-3 compliant, the ARC-3 hash
+ * compactly). When the ASA has a nonzero `am` and is ARC-3 (by `arc3Compliant`, its name or its URL), the ARC-3 hash
  * of the stored bytes MUST equal `am` (checked unless `verifyAm: false`).
  *
  * Flow:
@@ -143,7 +143,7 @@ export async function migrateLegacyMetadataToRegistry(args: {
   // Pre-flight: ensure ASA exists and is not already migrated
   const existence = await args.registry.read.arc89CheckMetadataExists({ assetId: args.assetId })
   if (!existence.asaExists) {
-    throw new Error(`ASA ${args.assetId} does not exist`)
+    throw new AsaNotFoundError(`ASA ${args.assetId} does not exist`)
   }
   if (existence.metadataExists) {
     throw new Error(`ASA ${args.assetId} already has metadata in this registry; migration is not allowed`)
@@ -164,32 +164,13 @@ export async function migrateLegacyMetadataToRegistry(args: {
   }
 
   // Build AssetMetadata, resolve flags if not provided and enforce size bounds
-  let raw: Uint8Array | null = null
-  let jsonObj: Record<string, unknown>
-  if (args.metadata instanceof Uint8Array) {
-    raw = args.metadata
-    jsonObj = decodeMetadataJson(raw)
-  } else {
-    jsonObj = args.metadata
-  }
-
   let assetMd: AssetMetadata
   try {
-    assetMd = AssetMetadata.fromJson({
-      assetId: args.assetId,
-      jsonObj,
-      flags: args.flags ?? undefined,
-      arc3Compliant: args.arc3Compliant,
-    })
-    if (raw !== null) {
-      assetMd = new AssetMetadata({
-        assetId: assetMd.assetId,
-        body: new MetadataBody(raw),
-        flags: assetMd.flags,
-        deprecatedBy: assetMd.deprecatedBy,
-      })
-      assetMd.body.validateSize()
-    }
+    const common = { assetId: args.assetId, flags: args.flags ?? undefined, arc3Compliant: args.arc3Compliant }
+    assetMd =
+      args.metadata instanceof Uint8Array
+        ? AssetMetadata.fromBytes({ ...common, metadataBytes: args.metadata })
+        : AssetMetadata.fromJson({ ...common, jsonObj: args.metadata })
   } catch (e) {
     if (e instanceof RangeError) {
       throw new Error(
@@ -211,7 +192,11 @@ export async function migrateLegacyMetadataToRegistry(args: {
     })
   }
 
-  if (hasOnChainAm && (args.verifyAm ?? true) && args.arc3Compliant) {
+  // ARC-3 by the record flag or by the ASA name or URL, as the reader takes it
+  const arc3 =
+    assetMd.isArc3Compliant ||
+    isArc3Asa({ name: assetInfo.assetNameAsBytes ?? new Uint8Array(), url: assetInfo.urlAsBytes ?? new Uint8Array() })
+  if (hasOnChainAm && (args.verifyAm ?? true) && arc3) {
     const expectedAm = computeArc3MetadataHash(assetMd.body.rawBytes)
     if (!bytesEqual(expectedAm, onChainAm)) {
       throw new MetadataHashMismatchError(
@@ -236,7 +221,11 @@ export async function migrateLegacyMetadataToRegistry(args: {
     registry: args.registry,
     assetId: args.assetId,
     assetManager: args.assetManager,
-    metadataUri: deriveMigrationUri({ registry: args.registry, assetId: args.assetId, arc3: args.arc3Compliant }),
+    metadataUri: await deriveMigrationUri({
+      registry: args.registry,
+      assetId: args.assetId,
+      arc3: args.arc3Compliant,
+    }),
   })
 
   // Decide send strategy based on group size

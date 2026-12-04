@@ -15,7 +15,7 @@ import {
   isPlainObject,
   validateArc3Properties,
   validateArc3Schema,
-  validateArc20Arc62RequireArc3,
+  validateFlagProperties,
 } from './validation.js'
 import { asBigInt, asNumber, asUint8, MAX_UINT8 } from './internal/numbers.js'
 import { bytesEqual, toBytes, uint64ToBytesBE } from './internal/bytes.js'
@@ -737,17 +737,19 @@ export class AssetMetadataBox {
    *
    * With a nonzero `asaAm`, ARC-3 Metadata must also hash to it under ARC-3, since the
    * registry copies `am` without checking it; `skipValidationOnOverride=true` skips
-   * the `am` checks.
+   * the `am` checks. Pass `asaArc3=true` when the ASA follows the ARC-3 conventions
+   * (`isArc3Asa`): the ARC-3 flag of the record is set by the ASA Manager.
    */
   hashMatches(args?: {
     params?: RegistryParameters
     asaAm?: Uint8Array | null
     skipValidationOnOverride?: boolean
+    asaArc3?: boolean
   }): boolean {
     const asaAm = args?.asaAm ?? null
     if (asaAm && isNonzero32(asaAm)) {
       if (args?.skipValidationOnOverride ?? false) return true
-      if (this.header.isArc3Compliant) {
+      if (this.header.isArc3Compliant || args?.asaArc3) {
         try {
           if (!bytesEqual(computeArc3MetadataHash(this.body.rawBytes), asaAm)) return false
         } catch {
@@ -755,7 +757,12 @@ export class AssetMetadataBox {
         }
       }
     }
-    const expected = this.expectedMetadataHash({ params: args?.params, asaAm })
+    let expected: Uint8Array
+    try {
+      expected = this.expectedMetadataHash({ params: args?.params, asaAm })
+    } catch {
+      return false
+    }
     return bytesEqual(expected, this.header.metadataHash)
   }
 
@@ -822,10 +829,11 @@ export class AssetMetadataRecord {
     )
   }
 
-  hashMatches(args?: { params?: RegistryParameters; asaAm?: Uint8Array | null }): boolean {
+  hashMatches(args?: { params?: RegistryParameters; asaAm?: Uint8Array | null; asaArc3?: boolean }): boolean {
     return new AssetMetadataBox({ assetId: this.assetId, header: this.header, body: this.body }).hashMatches({
       params: args?.params,
       asaAm: args?.asaAm ?? null,
+      asaArc3: args?.asaArc3,
     })
   }
 }
@@ -997,16 +1005,10 @@ export class AssetMetadata {
     }
 
     // Flags provided: validate consistency
-    validateArc20Arc62RequireArc3({
-      revArc20: args.flags.reversible.arc20,
-      revArc62: args.flags.reversible.arc62,
-      irrArc3: args.flags.irreversible.arc3,
-    })
     if (!args.flags.irreversible.arc3) {
       throw new MetadataArc3Error('ARC3 metadata flag is not set')
     }
-    if (args.flags.reversible.arc20) validateArc3Properties(args.jsonObj, 'arc-20')
-    if (args.flags.reversible.arc62) validateArc3Properties(args.jsonObj, 'arc-62')
+    validateFlagProperties(args.jsonObj, args.flags)
     return args.flags
   }
 
@@ -1039,6 +1041,7 @@ export class AssetMetadata {
       })
     } else {
       finalFlags = args.flags ?? MetadataFlags.empty()
+      validateFlagProperties(args.jsonObj, finalFlags)
     }
 
     return new AssetMetadata({
@@ -1082,7 +1085,7 @@ export class AssetMetadata {
       throw new TypeError('metadataBytes must be Uint8Array')
     }
 
-    const body = new MetadataBody(args.metadataBytes)
+    const body = new MetadataBody(new Uint8Array(args.metadataBytes)) // a copy: the caller may reuse its buffer
     body.validateSize()
 
     let finalFlags = args.flags ?? MetadataFlags.empty()
@@ -1094,6 +1097,8 @@ export class AssetMetadata {
           jsonObj: obj,
           flags: args.flags ?? null,
         })
+      } else {
+        validateFlagProperties(obj, finalFlags)
       }
     }
 

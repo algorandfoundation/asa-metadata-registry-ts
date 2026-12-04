@@ -47,7 +47,7 @@ const algorand = AlgorandClient.testNet()
 const algod = algorand.client.algod
 
 // Read-only (BOX reads)
-const reader = AsaMetadataRegistry.forNetwork('testnet', { algod })
+const reader = await AsaMetadataRegistry.forNetwork('testnet', { algod })
 
 // Reads and writes: the ASA manager signs the writes and pays MBR and fees
 const manager = algorand.account.fromMnemonic(process.env.MANAGER_MNEMONIC!)
@@ -56,7 +56,7 @@ const appClient = new generated.AsaMetadataRegistryClient({
   appId: BigInt(TESTNET_ASA_METADATA_REGISTRY_APP_ID),
   defaultSender: manager.addr, // AVM reads simulate a transaction from this account, so it must hold Algos
 })
-const registry = AsaMetadataRegistry.forNetwork('testnet', { algod, appClient })
+const registry = await AsaMetadataRegistry.forNetwork('testnet', { algod, appClient })
 ```
 
 **LocalNet** (deploy your own registry):
@@ -125,7 +125,8 @@ console.log(paid.amount) // MBR paid in microAlgo: 72900 for these 117 bytes
 ## 3. Read the metadata
 
 With `algod`, `getAssetMetadata` reads the box directly (BOX). `MetadataSource.AVM` simulates the contract getter
-instead, and returns what an on-chain caller gets.
+instead, and returns what an on-chain caller gets. With `algod`, the record is also checked against a nonzero `am` of
+the ASA: a mismatch throws `MetadataHashMismatchError` (`verifyAm: false` skips the check).
 
 ```ts
 const record = await registry.read.getAssetMetadata({ assetId })
@@ -163,8 +164,9 @@ console.log(quote.signedAmount) // MBR to pay (> 0) or to get back (< 0) for a s
 
 ## 6. Update the metadata
 
-Read the record, change the JSON, then replace it. The flags do not change. For ARC-3 metadata, add
-`arc3Compliant: true` to `fromJson` to validate the ARC-3 fields before the write.
+Read the record, change the JSON, then replace it. The flags do not change, so the new JSON must keep the
+`properties` entry of a set ARC-20 or ARC-62 flag. For ARC-3 metadata, add `arc3Compliant: true` to `fromJson` to
+validate the ARC-3 fields before the write.
 
 ```ts
 const current = await registry.read.getAssetMetadata({ assetId })
@@ -208,7 +210,7 @@ console.log(header.isNttCrossChain, header.isArc54Burnable, header.isImmutable) 
 ## 9. Migrate a legacy ARC-3 ASA
 
 Pass the original file, byte for byte, not a parsed object. If the ASA has a nonzero `am`, the SDK sets the immutable
-flag (explicit `flags` must include it), and with `arc3Compliant: true` the ARC-3 hash of the file must match it.
+flag (explicit `flags` must include it), and for ARC-3 metadata the ARC-3 hash of the file must match it.
 
 In a browser, read the file with `fetch` instead of `readFile`, and check the response first, or an HTTP error response
 could be mistaken for metadata.
@@ -236,24 +238,20 @@ console.log(header.isArc3Compliant, header.isImmutable) // true true (the ASA ha
 
 ## 10. Verify the hashes
 
-`hashMatches` checks the stored Metadata Hash, and the ARC-3 `am` of the ASA when it is set. With a nonzero `am`, it
-can throw instead of returning `false`, so treat a throw as a failed check.
+`hashMatches` checks the stored Metadata Hash, and the ARC-3 `am` of the ASA when it is set. `getAssetMetadata`
+already runs this check with `algod`; without it (AVM reads only), run it yourself. Pass `asaArc3: true` when the ASA
+follows the ARC-3 conventions (`isArc3Asa`), since the ARC-3 flag of the record is set by the ASA manager.
 
 ```ts
 const record = await registry.read.getAssetMetadata({ assetId })
 const asa = await algorand.asset.getById(assetId)
-let ok = false
-try {
-  ok = record.hashMatches({ asaAm: asa.metadataHash })
-} catch {
-  ok = false
-}
+const ok = record.hashMatches({ asaAm: asa.metadataHash })
 ```
 
 ## 11. Work with ARC-90 URIs
 
 ```ts
-const uri = registry.arc90Uri({ assetId }).toUri() // algorand://net:localnet/app/<app id>?box=<base64url asset ID>
+const uri = (await registry.arc90Uri({ assetId })).toUri() // algorand://net:localnet/app/<app id>?box=<base64url asset ID>
 const parsed = Arc90Uri.parse(uri) // parsed.assetId === assetId
 const record = await registry.read.getAssetMetadata({ metadataUri: uri })
 
@@ -263,8 +261,9 @@ const resolved = await registry.read.resolveArc90UriFromAssetUrl({ assetId, asse
 
 ## 12. Dry-run a write, or add your own transaction to its group
 
-The `build…Group` methods return the atomic group of a write without sending it. This recipe uses an ASA without
-metadata, and builds one group for the dry run and another one to send.
+The `build…Group` methods return the atomic group of a write without sending it. They simulate the group to size its
+fee, so a group that would fail throws when it is built. This recipe uses an ASA without metadata, and builds one group
+for the dry run and another one to send.
 
 ```ts
 const metadata = AssetMetadata.fromJson({ assetId, jsonObj: { name: 'Gem', color: 'blue' } })
@@ -315,6 +314,6 @@ try {
 
 ```ts
 const bytes = encodeMetadataJson({ name: 'Rock', decimals: 0, image: 'ipfs://cid/rock.png' }) // compact UTF-8
-const obj = decodeMetadataJson(bytes) // strict: rejects a BOM, duplicate keys and lone surrogates
+const obj = decodeMetadataJson(bytes) // strict: rejects a BOM, duplicate keys, lone surrogates, numbers like 1e400
 validateArc3Schema(obj) // throws MetadataArc3Error if an ARC-3 field is not valid
 ```

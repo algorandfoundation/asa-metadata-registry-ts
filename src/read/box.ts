@@ -8,7 +8,6 @@
 import { ALGORAND_ZERO_ADDRESS_STRING } from 'algosdk'
 import * as enums from '../enums.js'
 import { AlgodBoxReader } from '../algod.js'
-import { b64UrlDecode } from '../codec.js'
 import {
   AsaNotFoundError,
   BoxNotFoundError,
@@ -29,7 +28,7 @@ import {
   RegistryParameters,
 } from '../models.js'
 import { isPlainObject } from '../validation.js'
-import { b64DecodeStrict } from '../internal/base64.js'
+import { b64DecodeAvm } from '../internal/base64.js'
 import { integerLiteralValue, scanJsonText } from '../internal/json.js'
 import { asBigInt } from '../internal/numbers.js'
 
@@ -40,20 +39,11 @@ const MAX_UINT64 = (1n << 64n) - 1n
 const textEncoder = new TextEncoder()
 const textDecoder = new TextDecoder()
 
-const hasNonFiniteNumber = (value: unknown): boolean => {
-  const stack = [value]
-  while (stack.length > 0) {
-    const v = stack.pop()
-    if (typeof v === 'number' && !Number.isFinite(v)) return true
-    if (v !== null && typeof v === 'object') stack.push(...Object.values(v))
-  }
-  return false
-}
-
 /**
  * Reconstruct ARC-89 getter outputs from box contents (Algod).
  *
  * This reader is **fast** (direct box read) and does not require transactions.
+ * As the AVM getters, the contract-equivalent ones require the ASA to exist.
  */
 export class AsaMetadataRegistryBoxRead {
   public readonly algod: AlgodBoxReader
@@ -66,7 +56,8 @@ export class AsaMetadataRegistryBoxRead {
     this.params = args.params
   }
 
-  private async box(assetId: bigint | number): Promise<AssetMetadataBox> {
+  private async box(assetId: bigint | number, asaExists = true): Promise<AssetMetadataBox> {
+    if (asaExists) await this.algod.getAssetInfo(assetId) // throws AsaNotFoundError
     return await this.algod.getMetadataBox({ appId: this.appId, assetId, params: this.params })
   }
 
@@ -82,7 +73,7 @@ export class AsaMetadataRegistryBoxRead {
 
     let metadataExists = true
     try {
-      await this.box(assetId)
+      await this.box(assetId, false)
     } catch (e) {
       if (e instanceof BoxNotFoundError) metadataExists = false
       else throw e
@@ -231,9 +222,6 @@ export class AsaMetadataRegistryBoxRead {
       throw new MetadataEncodingError('JSON getters require short Metadata')
     }
     const obj = b.body.json
-    if (hasNonFiniteNumber(obj)) {
-      throw new MetadataEncodingError('JSON getters reject numbers outside the float64 range')
-    }
     if (!Object.prototype.hasOwnProperty.call(obj, args.key)) throw new MetadataKeyError(args.key)
     return { value: obj[args.key], body: b.body }
   }
@@ -300,11 +288,7 @@ export class AsaMetadataRegistryBoxRead {
 
     let decoded: Uint8Array
     try {
-      if (b64Encoding === enums.B64_URL_ENCODING) {
-        decoded = b64UrlDecode(value.replace(/=+$/, ''))
-      } else {
-        decoded = b64DecodeStrict(value)
-      }
+      decoded = b64DecodeAvm(value, b64Encoding === enums.B64_URL_ENCODING)
     } catch (e) {
       throw new MetadataEncodingError(`${key}: invalid base64 value`, { cause: e })
     }

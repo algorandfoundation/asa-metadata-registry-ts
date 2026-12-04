@@ -451,7 +451,30 @@ describe('asset metadata box advanced', () => {
     // With skip_validation=True and non-zero asa_am, should return True
     expect(box.hashMatches({ asaAm, skipValidationOnOverride: true })).toBe(true)
     // skipValidationOnOverride defaults to false: the override is validated (immutable metadata required)
-    expect(() => box.hashMatches({ asaAm })).toThrow(/ASA `am` override requires immutable/)
+    expect(box.hashMatches({ asaAm })).toBe(false)
+  })
+
+  test('hash matches arc3 asa without arc3 flag', () => {
+    // The ARC-3 flag is set by the ASA Manager: the ASA conventions count too.
+    const asaAm = computeArc3MetadataHash(new TextEncoder().encode('{"name":"Test"}'))
+    const value = createMinimalBoxValue({
+      irrFlags: bitmasks.MASK_IRR_IMMUTABLE,
+      metadataHash: asaAm,
+      metadata: new TextEncoder().encode('{"name":"Fake"}'),
+    })
+    const box = AssetMetadataBox.parse({ assetId: 123n, value })
+
+    expect(box.hashMatches({ asaAm })).toBe(true)
+    expect(box.hashMatches({ asaAm, asaArc3: true })).toBe(false)
+  })
+
+  test('hash matches false for mutable record with asa am', () => {
+    // A mismatch is reported, not raised.
+    const asaAm = new Uint8Array(32).fill(0x01)
+    const value = createMinimalBoxValue({ metadataHash: asaAm, metadata: new TextEncoder().encode('{}') })
+    const box = AssetMetadataBox.parse({ assetId: 123n, value })
+
+    expect(box.hashMatches({ asaAm })).toBe(false)
   })
 
   test('hash matches verifies arc3 body against asa am', () => {

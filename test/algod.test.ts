@@ -352,6 +352,13 @@ describe('get genesis hash b64', () => {
     expect(algod.getTransactionParams).toHaveBeenCalledOnce()
   })
 
+  test('genesis hash is fetched once', async () => {
+    algod.getTransactionParams.mockReturnValue(respond({ genesisHash: b64Decode(TESTNET_GH_B64), minFee: 1000n }))
+
+    expect(await boxReader.getGenesisHashB64()).toBe(await boxReader.getGenesisHashB64())
+    expect(algod.getTransactionParams).toHaveBeenCalledOnce()
+  })
+
   test('get genesis hash b64 missing', async () => {
     // Without a genesis hash the network identity is unavailable.
     algod.getTransactionParams.mockReturnValue(respond({ genesisID: 'testnet-v1.0', minFee: 1000n }))

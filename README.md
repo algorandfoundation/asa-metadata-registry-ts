@@ -6,7 +6,7 @@
 
 TypeScript SDK for the [ARC-89](https://github.com/algorandfoundation/ARCs/blob/main/ARCs/arc-0089.md) ASA Metadata
 Registry, the singleton Algorand application that stores ASA metadata on-chain. It is a port of the
-[reference Python SDK](https://github.com/algorandfoundation/arc89) v1.0.0 with full feature parity.
+[reference Python SDK](https://github.com/algorandfoundation/arc89) v2.1.1 with full feature parity.
 
 - **Read** metadata straight from the box (one Algod request) or through AVM simulation, so you get exactly what a
   smart contract gets.
@@ -18,7 +18,7 @@ Registry, the singleton Algorand application that stores ASA metadata on-chain. 
 Built on [AlgoKit Utils](https://github.com/algorandfoundation/algokit-utils-ts) v9 and
 [algosdk](https://github.com/algorand/js-algorand-sdk) v3 (consensus v42 / AVM 13).
 
-The registry is deployed on TestNet (app ID `772968354`). MainNet is not deployed yet, so `forNetwork('mainnet')` throws
+The registry is deployed on TestNet (app ID `778764613`). MainNet is not deployed yet, so `forNetwork('mainnet')` throws
 until it is.
 
 ## Install
@@ -41,9 +41,9 @@ import { AlgorandClient } from '@algorandfoundation/algokit-utils'
 import { AsaMetadataRegistry } from '@algorandfoundation/asa-metadata-registry-sdk'
 
 const algod = AlgorandClient.testNet().client.algod
-const registry = AsaMetadataRegistry.forNetwork('testnet', { algod })
+const registry = await AsaMetadataRegistry.forNetwork('testnet', { algod })
 
-const record = await registry.read.getAssetMetadata({ assetId: 772968365n })
+const record = await registry.read.getAssetMetadata({ assetId: 778764630n })
 console.log(record.json) // { name: 'Cusma #2', description: 'Cusma autograph #2', ... }
 ```
 
