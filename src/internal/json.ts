@@ -340,8 +340,17 @@ export const stringifyJsonStrict = (value: unknown): string | undefined => {
       }
     }
     if (typeof v === 'bigint') return raw(v.toString())
-    if (typeof v === 'string' && hasLoneSurrogate(v)) throw new TypeError('Strings MUST NOT contain lone surrogates')
+    if (typeof v === 'string') {
+      if (hasLoneSurrogate(v)) throw new TypeError('Strings MUST NOT contain lone surrogates')
+      if (tag !== undefined && v.startsWith(tag)) return raw(JSON.stringify(v))
+    }
     return v
   })
-  return tag === undefined ? result : result?.replace(new RegExp(`"${tag}([^"]*)"`, 'g'), '$1')
+  if (tag === undefined || result === undefined) return result
+  // Match whole string tokens (including escapes), and never replace object keys.
+  return result.replace(/"(?:\\.|[^"\\])*"/g, (token: string, offset: number) => {
+    if (result[offset + token.length] === ':') return token
+    const text = JSON.parse(token) as string
+    return text.startsWith(tag) ? text.slice(tag.length) : token
+  })
 }
