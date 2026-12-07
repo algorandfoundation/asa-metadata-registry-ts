@@ -1662,6 +1662,13 @@ describe('base64 as the AVM', () => {
   ] as const)('rejects %j', (value, url) => {
     expect(() => b64DecodeAvm(value, url)).toThrow(Error)
   })
+
+  test('rejects a long inner run of padding in linear time', () => {
+    const value = `A${'='.repeat(100_000)}A`
+    const start = performance.now()
+    expect(() => b64DecodeAvm(value, false)).toThrow(Error)
+    expect(performance.now() - start).toBeLessThan(500)
+  })
 })
 
 describe('box reader strictness', () => {

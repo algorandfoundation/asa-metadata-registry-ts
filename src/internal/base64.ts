@@ -64,7 +64,7 @@ export const b64DecodeStrict = (s: string): Uint8Array => {
 export const b64DecodeAvm = (value: string, url: boolean): Uint8Array => {
   assertString(value, 'base64 input')
   const text = value.replace(/[\r\n]/g, '')
-  const unpadded = text.replace(/=+$/, '')
+  const unpadded = text.replace(/(?<!=)=+$/, '')
   const padded = unpadded + '='.repeat((4 - (unpadded.length % 4)) % 4)
   if (text !== unpadded && text !== padded) throw new Error('Invalid base64 padding')
   const standard = url ? padded.replace(/-/g, '+').replace(/_/g, '/') : padded
