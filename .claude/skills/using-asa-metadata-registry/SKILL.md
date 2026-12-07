@@ -112,8 +112,9 @@ await migrateLegacyMetadataToRegistry({
 ## Verify
 
 ```ts
-const asaAm = (await algorand.asset.getById(assetId)).metadataHash
-record.hashMatches({ asaAm }) // the stored Metadata Hash, and the ARC-3 `am` when it is set; false on a mismatch
+const asa = await algorand.asset.getById(assetId)
+const asaArc3 = isArc3Asa({ name: asa.assetNameAsBytes ?? new Uint8Array(), url: asa.urlAsBytes ?? new Uint8Array() })
+record.hashMatches({ asaAm: asa.metadataHash, asaArc3 }) // the stored Metadata Hash, and the ARC-3 `am` when it is set; false on a mismatch
 computeArc3MetadataHash(fileBytes) // the ARC-3 `am` of a file
 ```
 

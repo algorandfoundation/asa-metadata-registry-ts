@@ -31,6 +31,7 @@ import {
   decodeMetadataJson,
   encodeMetadataJson,
   generated,
+  isArc3Asa,
   migrateLegacyMetadataToRegistry,
   validateArc3Schema,
 } from '@algorandfoundation/asa-metadata-registry-sdk'
@@ -245,7 +246,8 @@ follows the ARC-3 conventions (`isArc3Asa`), since the ARC-3 flag of the record 
 ```ts
 const record = await registry.read.getAssetMetadata({ assetId })
 const asa = await algorand.asset.getById(assetId)
-const ok = record.hashMatches({ asaAm: asa.metadataHash })
+const asaArc3 = isArc3Asa({ name: asa.assetNameAsBytes ?? new Uint8Array(), url: asa.urlAsBytes ?? new Uint8Array() })
+const ok = record.hashMatches({ asaAm: asa.metadataHash, asaArc3 })
 ```
 
 ## 11. Work with ARC-90 URIs
