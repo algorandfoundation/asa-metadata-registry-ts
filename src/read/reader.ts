@@ -7,7 +7,13 @@
 import { AlgodBoxReader } from '../algod.js'
 import { Arc90Uri, completePartialAssetUrl } from '../codec.js'
 import { deploymentForGenesis, netauthForGenesis, netauthMatchesGenesis } from '../deployments.js'
-import { InvalidArc90UriError, MetadataDriftError, MissingAppClientError, RegistryResolutionError } from '../errors.js'
+import {
+  InvalidArc90UriError,
+  MetadataDriftError,
+  MetadataHashMismatchError,
+  MissingAppClientError,
+  RegistryResolutionError,
+} from '../errors.js'
 import {
   AssetMetadataRecord,
   MbrDelta,
@@ -23,6 +29,7 @@ import {
 import * as enums from '../enums.js'
 import { asBigInt } from '../internal/numbers.js'
 import { concatBytes } from '../internal/bytes.js'
+import { isArc3Asa } from '../validation.js'
 import { AsaMetadataRegistryAvmRead, SimulateOptions } from './avm.js'
 import { AsaMetadataRegistryBoxRead } from './box.js'
 import { parsePaginatedMetadata, withArgs } from '../internal/avm.js'
@@ -62,8 +69,8 @@ export class AsaMetadataRegistryRead {
   public trustedVersions: readonly bigint[]
 
   private paramsCache: RegistryParameters | null = null
-  /** Genesis hash of the connected network; `undefined` until fetched. */
-  private genesisHashCache: string | null | undefined = undefined
+  /** Genesis hash (base64) of the connected network, when there is no `algod`. */
+  private readonly genesisHashOf: (() => Promise<string | null>) | null
 
   constructor(args: {
     appId?: bigint | number | null
@@ -71,11 +78,13 @@ export class AsaMetadataRegistryRead {
     avmFactory?: ((appId: bigint) => AsaMetadataRegistryAvmRead) | null
     netauth?: string | null
     trustedVersions?: readonly (bigint | number)[]
+    genesisHash?: (() => Promise<string | null>) | null
   }) {
+    this.genesisHashOf = args.genesisHash ?? null
     this.appId = args.appId === undefined || args.appId === null ? null : asBigInt(args.appId, 'appId')
     this.algod = args.algod ?? null
     this.avmFactory = args.avmFactory ?? null
-    this.netauth = args.netauth ?? null
+    this.netauth = args.netauth || null // '' is MainNet, as null
     this.trustedVersions = (args.trustedVersions ?? []).map((v) => asBigInt(v, 'trustedVersions'))
   }
 
@@ -144,9 +153,8 @@ export class AsaMetadataRegistryRead {
   // ------------------------------------------------------------------
 
   private async genesisHash(): Promise<string | null> {
-    if (this.algod === null) return null
-    if (this.genesisHashCache === undefined) this.genesisHashCache = await this.algod.getGenesisHashB64()
-    return this.genesisHashCache
+    if (this.algod !== null) return await this.algod.getGenesisHashB64()
+    return this.genesisHashOf === null ? null : await this.genesisHashOf()
   }
 
   /** Explicit app id, else the configured one, else the deployment for the network. */
@@ -173,15 +181,19 @@ export class AsaMetadataRegistryRead {
     if (!versions.includes(uri.appId)) {
       throw new RegistryResolutionError(`URI names registry ${uri.appId}, trusted registry is ${versions.join(', ')}`)
     }
+    const gh = await this.genesisHash()
     if (this.netauth !== null) {
-      if (uri.netauth !== this.netauth) {
+      // The configured spelling, or an equivalent one for the connected network
+      if (
+        uri.netauth !== this.netauth &&
+        !(gh !== null && netauthMatchesGenesis(this.netauth, gh) && netauthMatchesGenesis(uri.netauth, gh))
+      ) {
         throw new RegistryResolutionError(
           `URI netauth ${JSON.stringify(uri.netauth)} does not match ${JSON.stringify(this.netauth)}`,
         )
       }
       return
     }
-    const gh = await this.genesisHash()
     if (gh !== null && !netauthMatchesGenesis(uri.netauth, gh)) {
       throw new RegistryResolutionError(
         `URI netauth ${JSON.stringify(uri.netauth)} does not denote the connected network`,
@@ -275,9 +287,14 @@ export class AsaMetadataRegistryRead {
    * Non-atomic reads that observe a Revision change are retried up to `driftRetries` times.
    * The look-up and Deprecated By pointers stay within the trusted registry versions.
    *
+   * With algod, the Metadata is verified against a nonzero ASA `am` (`verifyAm`), which the
+   * registry copies unchecked; without algod the caller must (`hashMatches`). The JSON encoding
+   * is validated when `.json` is read.
+   *
    * @throws {RegistryResolutionError} If a Deprecated By pointer names an untrusted registry, or
    * the deprecation chain exceeds `maxDeprecationHops`.
    * @throws {MetadataDriftError} If the Metadata keeps changing across `driftRetries` retries.
+   * @throws {MetadataHashMismatchError} If the Metadata does not match the ASA `am` (with `verifyAm`).
    */
   async getAssetMetadata(args: {
     assetId?: bigint | number | null
@@ -288,6 +305,7 @@ export class AsaMetadataRegistryRead {
     maxDeprecationHops?: number
     simulate?: SimulateOptions
     driftRetries?: number
+    verifyAm?: boolean
   }): Promise<AssetMetadataRecord> {
     const source = args.source ?? MetadataSource.AUTO
     const followDep = args.followDeprecation ?? true
@@ -346,10 +364,20 @@ export class AsaMetadataRegistryRead {
         currentAppId = target
         continue
       }
+      if ((args.verifyAm ?? true) && this.algod !== null) await this.verifyAm(record, this.algod)
       return record
     }
 
     throw new RegistryResolutionError(`Deprecation chain exceeded ${maxHops} hops (last registry ${currentAppId})`)
+  }
+
+  private async verifyAm(record: AssetMetadataRecord, algod: AlgodBoxReader): Promise<void> {
+    const params = (await algod.getAssetInfo(record.assetId)).params
+    const am = params?.metadataHash ?? new Uint8Array()
+    const asaArc3 = isArc3Asa({ name: params?.nameB64 ?? new Uint8Array(), url: params?.urlB64 ?? new Uint8Array() })
+    if (am.some((b) => b !== 0) && !record.hashMatches({ asaAm: am, asaArc3 })) {
+      throw new MetadataHashMismatchError(`Asset ${record.assetId} Metadata does not match the ASA Metadata Hash (am)`)
+    }
   }
 
   private async holdsRecord(args: {

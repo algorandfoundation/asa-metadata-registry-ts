@@ -1,7 +1,6 @@
 import { microAlgo } from '@algorandfoundation/algokit-utils'
 import type { Address, TransactionSigner } from 'algosdk'
 
-import * as consts from '../constants.js'
 import { uint64ToBytesBE } from './bytes.js'
 import { isNotFoundError } from './http.js'
 import { asUint64BigInt } from './numbers.js'
@@ -9,36 +8,7 @@ import type { AsaMetadataRegistryClient, AsaMetadataRegistryComposer } from '../
 import { AssetMetadataBox } from '../models.js'
 
 // ---------------------------------------------------------------------------
-// App call arguments sizes and fees (consensus v42)
-// ---------------------------------------------------------------------------
-
-const APP_ARGS_FREE_SIZE = 2048
-const APP_ARG_BYTE_SURCHARGE_FACTOR = 100 // millionths of the min fee
-const FEE_FACTOR_SCALE = 1_000_000
-
-export const ARC89_CREATE_METADATA_FIXED_SIZE =
-  consts.ARC4_METHOD_SELECTOR_SIZE +
-  consts.UINT64_SIZE +
-  consts.BYTE_SIZE +
-  consts.BYTE_SIZE +
-  consts.UINT16_SIZE +
-  consts.ARC4_DYNAMIC_LENGTH_SIZE
-
-export const ARC89_EXTRA_PAYLOAD_FIXED_SIZE =
-  consts.ARC4_METHOD_SELECTOR_SIZE + consts.UINT64_SIZE + consts.ARC4_DYNAMIC_LENGTH_SIZE
-
-export const ARC89_REPLACE_METADATA_SLICE_FIXED_SIZE =
-  consts.ARC4_METHOD_SELECTOR_SIZE + consts.UINT64_SIZE + consts.UINT16_SIZE + consts.ARC4_DYNAMIC_LENGTH_SIZE
-
-/** Return the pooled protocol surcharge for app args above 2,048 bytes. */
-export const appArgsSurchargeFee = (minFee: number, appArgsTotalSizes: readonly number[]): number => {
-  const excessBytes = appArgsTotalSizes.reduce((sum, size) => sum + Math.max(0, size - APP_ARGS_FREE_SIZE), 0)
-  const numerator = minFee * excessBytes * APP_ARG_BYTE_SURCHARGE_FACTOR
-  return Math.floor((numerator + FEE_FACTOR_SCALE - 1) / FEE_FACTOR_SCALE)
-}
-
-// ---------------------------------------------------------------------------
-// Box I/O and opcode budget resources
+// Box I/O resources
 // ---------------------------------------------------------------------------
 
 const BOX_REFERENCE_BYTES = 2048 // Box I/O budget per box reference (consensus v41)
@@ -55,18 +25,6 @@ export const boxIoExtraResources = (boxSize: number, otherAppCalls = 0): number 
   const callCapacity = BOX_REFERENCES_PER_APP_CALL * BOX_REFERENCE_BYTES
   const neededCalls = Math.max(0, Math.ceil((boxSize - headCapacity) / callCapacity))
   return Math.max(0, neededCalls - otherAppCalls)
-}
-
-/** Opcode budget inner transactions to recompute the Metadata Hash over `totalPages`. */
-export const hashBudgetTxns = (totalPages: number): number => {
-  // Calibrated on-chain: the first at two pages, then one every five pages.
-  return Math.floor((totalPages + 3) / 5)
-}
-
-/** Budget inner transactions the head call issues for the calls after it. */
-export const tailBudgetTxns = (trailingCalls: number): number => {
-  const reserved = trailingCalls * consts.GROUP_TAIL_OP_BUDGET_PER_TXN
-  return Math.floor(reserved / consts.APP_CALL_OP_BUDGET) + (trailingCalls > 0 ? 1 : 0)
 }
 
 // ---------------------------------------------------------------------------

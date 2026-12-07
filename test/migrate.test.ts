@@ -11,6 +11,7 @@ import {
   Arc90Compliance,
   Arc90Uri,
   AsaMetadataRegistry,
+  AsaNotFoundError,
   AssetMetadata,
   IrreversibleFlags,
   MAX_METADATA_SIZE,
@@ -194,7 +195,7 @@ describe('migration uri derivation', () => {
   test('derive basic uri without compliance fragments', async () => {
     const assetId = await createLegacyArc69Asa()
 
-    const uri = deriveMigrationUri({ registry, assetId, arc3: false })
+    const uri = await deriveMigrationUri({ registry, assetId, arc3: false })
     const parsed = Arc90Uri.parse(uri)
 
     expect(parsed.netauth).toBe(ARC90_NETAUTH)
@@ -207,7 +208,7 @@ describe('migration uri derivation', () => {
   test('derive uri with arc3 flag', async () => {
     const assetId = await createLegacyArc3Asa()
 
-    const uri = deriveMigrationUri({ registry, assetId, arc3: true })
+    const uri = await deriveMigrationUri({ registry, assetId, arc3: true })
     const parsed = Arc90Uri.parse(uri)
 
     expect(parsed.compliance).toEqual(new Arc90Compliance([3]))
@@ -294,7 +295,7 @@ describe('pre-flight checks', () => {
         metadata: minimalMetadata,
         arc3Compliant: false,
       }),
-    ).rejects.toThrow('does not exist')
+    ).rejects.toThrow(AsaNotFoundError)
   })
 
   test('asset without metadata passes', async () => {
@@ -870,6 +871,22 @@ describe('migrate am verification', () => {
     ).rejects.toThrow(MetadataHashMismatchError)
   })
 
+  test('mismatching am throws for an ARC-3 named ASA without the flag', async () => {
+    // The reader takes the ASA as ARC-3 by its name: a mismatch would be stored immutable and unreadable
+    const assetId = await createLegacyArc3Asa({ withMetadataHash: true })
+
+    await expect(
+      migrateLegacyMetadataToRegistry({
+        registry,
+        assetManager,
+        assetId,
+        metadata: minimalMetadata,
+        arc3Compliant: false,
+      }),
+    ).rejects.toThrow(MetadataHashMismatchError)
+    expect((await registry.read.arc89CheckMetadataExists({ assetId })).metadataExists).toBe(false)
+  })
+
   test('raw bytes are stored verbatim', async () => {
     const raw = textEncoder.encode(JSON.stringify(arc3Metadata, null, 2)) // pretty-printed legacy file
     const assetId = await createLegacyArc3Asa({ metadataHash: computeArc3MetadataHash(raw) })
@@ -971,7 +988,9 @@ describe('arc-2 message publishing', () => {
     const arc2Txn = arc2Txns[0]!.txn.txn
     expect(arc2Txn.sender.toString()).toBe(assetManager.addr.toString())
     expect(arc2Txn.assetConfig?.assetIndex).toBe(assetId)
-    expect(arc2Txn.note).toEqual(encodeArc2MigrationMessage(deriveMigrationUri({ registry, assetId, arc3: true })))
+    expect(arc2Txn.note).toEqual(
+      encodeArc2MigrationMessage(await deriveMigrationUri({ registry, assetId, arc3: true })),
+    )
 
     // Confirmed in the same group as the metadata creation
     expect(sent.some((p) => p.txn.txn.type === TransactionType.appl)).toBe(true)

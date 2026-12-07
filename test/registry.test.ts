@@ -29,6 +29,7 @@ import {
   AsaMetadataRegistryRead,
   AsaMetadataRegistryWrite,
   DEFAULT_DEPLOYMENTS,
+  MAINNET_GH_B64,
   MetadataSource,
   MissingAppClientError,
   RegistryConfig,
@@ -68,7 +69,8 @@ const respond = (response: unknown): AlgodRequest => ({ do: async () => response
 const createMockAlgod = () => ({
   getApplicationBoxByName: vi.fn<(appId: bigint, boxName: Uint8Array) => AlgodRequest>(),
   getAssetByID: vi.fn<(assetId: bigint) => AlgodRequest>(),
-  getTransactionParams: vi.fn<() => AlgodRequest>(),
+  // No genesis hash by default: the network of the mocked client is unknown
+  getTransactionParams: vi.fn<() => AlgodRequest>(() => respond({})),
 })
 
 type MockAlgod = ReturnType<typeof createMockAlgod>
@@ -135,6 +137,12 @@ describe('asa metadata registry (unit)', () => {
       const config = new RegistryConfig({ appId: 12345, netauth: 'net:testnet' })
       expect(config.appId).toBe(12345n)
       expect(config.netauth).toBe('net:testnet')
+    })
+
+    test('config with trusted versions', () => {
+      // Newer trusted registry versions are normalized to bigint (none by default).
+      expect(new RegistryConfig().trustedVersions).toEqual([])
+      expect(new RegistryConfig({ appId: 1, trustedVersions: [2, 3n] }).trustedVersions).toEqual([2n, 3n])
     })
 
     test('config is frozen', () => {
@@ -255,6 +263,21 @@ describe('asa metadata registry (unit)', () => {
       expect(registry.read.algod).toBe((registry as any).algodReader)
       expect(registry.read.avmFactory).toBe((registry as any).avmReaderFactory)
     })
+
+    test('trusted versions reach the reader', () => {
+      const registry = new AsaMetadataRegistry({ config: new RegistryConfig({ appId: 1, trustedVersions: [2] }) })
+      expect(registry.read.trustedVersions).toEqual([2n])
+    })
+
+    test('constructors take trusted versions', async () => {
+      const trustedVersions = [2]
+      const byAlgod = AsaMetadataRegistry.fromAlgod({ algod, appId: 1, trustedVersions })
+      const byNetwork = await AsaMetadataRegistry.forNetwork('testnet', { algod, trustedVersions })
+      const byAppClient = AsaMetadataRegistry.fromAppClient(appClient, { trustedVersions })
+      for (const registry of [byAlgod, byNetwork, byAppClient]) {
+        expect(registry.read.trustedVersions).toEqual([2n])
+      }
+    })
   })
 
   describe('write property', () => {
@@ -326,7 +349,7 @@ describe('asa metadata registry (unit)', () => {
       const uri = await registry.read.resolveArc90Uri({ assetId: 999 })
 
       expect(uri.netauth).toBe('net:testnet')
-      expect(uri.toUri()).toBe(registry.arc90Uri({ assetId: 999 }).toUri())
+      expect(uri.toUri()).toBe((await registry.arc90Uri({ assetId: 999 })).toUri())
       expect(algodMock.getAssetByID).toHaveBeenCalledExactlyOnceWith(999n)
       expect(algodMock.getTransactionParams).not.toHaveBeenCalled()
     })
@@ -347,9 +370,9 @@ describe('asa metadata registry (unit)', () => {
 
   describe('for network', () => {
     // Tests for AsaMetadataRegistry.forNetwork constructor (pinned to a trusted deployment).
-    test('for network testnet', () => {
+    test('for network testnet', async () => {
       // Test forNetwork pins appId and netauth to the TestNet deployment.
-      const registry = AsaMetadataRegistry.forNetwork('testnet')
+      const registry = await AsaMetadataRegistry.forNetwork('testnet')
 
       expect(registry.config.appId).toBe(TESTNET_APP_ID)
       expect(registry.config.netauth).toBe('net:testnet')
@@ -361,37 +384,37 @@ describe('asa metadata registry (unit)', () => {
       expect(() => registry.write).toThrow(MissingAppClientError)
     })
 
-    test('for network with algod', () => {
+    test('for network with algod', async () => {
       // Test forNetwork with algod (fast box reads).
-      const registry = AsaMetadataRegistry.forNetwork('testnet', { algod })
+      const registry = await AsaMetadataRegistry.forNetwork('testnet', { algod })
 
       expect((registry as any).algodReader).toBeInstanceOf(AlgodBoxReader)
       expect((registry as any).algodReader.algod).toBe(algod)
       expect(registry.read.algod).toBe((registry as any).algodReader)
     })
 
-    test('for network with bound app client', () => {
+    test('for network with bound app client', async () => {
       // Test forNetwork with an appClient bound to the deployment: writes use it as is.
       const client = createMockAppClient(TESTNET_APP_ID)
-      const registry = AsaMetadataRegistry.forNetwork('testnet', { appClient: client })
+      const registry = await AsaMetadataRegistry.forNetwork('testnet', { appClient: client })
 
       expect((registry as any).baseGeneratedClient).toBe(client)
       expect(registry.write.client).toBe(client)
       expect(client.clone).not.toHaveBeenCalled()
     })
 
-    test('for network with unbound app client', () => {
+    test('for network with unbound app client', async () => {
       // Test forNetwork retargets an unbound appClient (appId 0) to the deployment for writes.
       const client = createMockAppClient(0n)
-      const registry = AsaMetadataRegistry.forNetwork('testnet', { appClient: client })
+      const registry = await AsaMetadataRegistry.forNetwork('testnet', { appClient: client })
 
       expect(registry.write.client.appId).toBe(TESTNET_APP_ID)
       expect(client.clone).toHaveBeenCalledExactlyOnceWith({ appId: TESTNET_APP_ID })
     })
 
-    test('for network with mismatched app client raises', () => {
+    test('for network with mismatched app client raises', async () => {
       // Test forNetwork rejects an appClient bound to another registry.
-      expect(() => AsaMetadataRegistry.forNetwork('testnet', { appClient })).toThrow(
+      await expect(AsaMetadataRegistry.forNetwork('testnet', { appClient })).rejects.toThrow(
         new RegExp(`App ID mismatch:.*appId 12345.*config specifies ${TESTNET_APP_ID}`),
       )
     })
@@ -399,30 +422,46 @@ describe('asa metadata registry (unit)', () => {
     test('for network reader resolves deployment uri', async () => {
       // The canonical look-up resolves to the deployment registry and netauth.
       algodMock.getAssetByID.mockReturnValue(respond({ index: 999n, params: { name: 'Test' } }))
-      const registry = AsaMetadataRegistry.forNetwork('testnet', { algod })
+      algodMock.getTransactionParams.mockReturnValue(respond({ genesisHash: b64Decode(TESTNET_GH_B64) }))
+      const registry = await AsaMetadataRegistry.forNetwork('testnet', { algod })
 
       const uri = await registry.read.resolveArc90Uri({ assetId: 999 })
 
       expect(uri.toUri()).toBe(
         `algorand://net:testnet/app/${TESTNET_APP_ID}?box=${b64UrlEncode(assetIdToBoxName(999))}`,
       )
-      expect(uri.toUri()).toBe(registry.arc90Uri({ assetId: 999 }).toUri())
-      expect(algodMock.getTransactionParams).not.toHaveBeenCalled()
+      expect(uri.toUri()).toBe((await registry.arc90Uri({ assetId: 999 })).toUri())
+      // The network is checked once: the genesis hash is cached
+      expect(algodMock.getTransactionParams).toHaveBeenCalledTimes(1)
     })
 
-    test('for network without deployment app id raises', () => {
+    test('for network rejects another network', async () => {
+      algodMock.getTransactionParams.mockReturnValue(respond({ genesisHash: b64Decode(MAINNET_GH_B64) }))
+      await expect(AsaMetadataRegistry.forNetwork('testnet', { algod })).rejects.toThrow(RegistryResolutionError)
+      await expect(AsaMetadataRegistry.forNetwork('testnet', { algod })).rejects.toThrow(
+        /The connected network is not "testnet"/,
+      )
+
+      algodMock.getTransactionParams.mockReturnValue(respond({ genesisHash: b64Decode(TESTNET_GH_B64) }))
+      const registry = await AsaMetadataRegistry.forNetwork('testnet', { algod })
+      expect(registry.config.appId).toBe(TESTNET_APP_ID)
+    })
+
+    test('for network without deployment app id raises', async () => {
       // Test forNetwork raises RegistryResolutionError if the deployment has no app id (yet).
       expect(DEFAULT_DEPLOYMENTS['mainnet']!.appId).toBeNull() // MainNet app id is TBD
 
-      expect(() => AsaMetadataRegistry.forNetwork('mainnet')).toThrow(RegistryResolutionError)
-      expect(() => AsaMetadataRegistry.forNetwork('mainnet')).toThrow(/No trusted deployment for network "mainnet"/)
+      await expect(AsaMetadataRegistry.forNetwork('mainnet')).rejects.toThrow(RegistryResolutionError)
+      await expect(AsaMetadataRegistry.forNetwork('mainnet')).rejects.toThrow(
+        /No trusted deployment for network "mainnet"/,
+      )
     })
 
-    test('for network unknown raises', () => {
+    test('for network unknown raises', async () => {
       // Test forNetwork raises RegistryResolutionError for networks without a trusted deployment.
       for (const network of ['localnet', 'betanet', 'TestNet', '', 'toString', '__proto__', 'constructor']) {
-        expect(() => AsaMetadataRegistry.forNetwork(network)).toThrow(RegistryResolutionError)
-        expect(() => AsaMetadataRegistry.forNetwork(network)).toThrow(
+        await expect(AsaMetadataRegistry.forNetwork(network)).rejects.toThrow(RegistryResolutionError)
+        await expect(AsaMetadataRegistry.forNetwork(network)).rejects.toThrow(
           `No trusted deployment for network ${JSON.stringify(network)}`,
         )
       }
@@ -513,12 +552,12 @@ describe('asa metadata registry (unit)', () => {
 
   describe('arc90 uri', () => {
     // Tests for AsaMetadataRegistry.arc90Uri method.
-    test('arc90 uri with config app id', () => {
+    test('arc90 uri with config app id', async () => {
       // Test arc90Uri using appId from config.
       const config = new RegistryConfig({ appId: 12345, netauth: 'net:testnet' })
       const registry = new AsaMetadataRegistry({ config })
 
-      const uri = registry.arc90Uri({ assetId: 999 })
+      const uri = await registry.arc90Uri({ assetId: 999 })
 
       expect(uri).toBeInstanceOf(Arc90Uri)
       expect(uri.appId).toBe(12345n)
@@ -529,51 +568,58 @@ describe('asa metadata registry (unit)', () => {
       expect(uri.assetId).toBe(999n)
     })
 
-    test('arc90 uri with explicit app id', () => {
+    test('arc90 uri with explicit app id', async () => {
       // Test arc90Uri with explicit appId parameter.
       const config = new RegistryConfig({ appId: 12345 })
       const registry = new AsaMetadataRegistry({ config })
 
-      const uri = registry.arc90Uri({ assetId: 999, appId: 67890 })
+      const uri = await registry.arc90Uri({ assetId: 999, appId: 67890 })
 
       expect(uri.appId).toBe(67890n)
     })
 
-    test('arc90 uri without app id raises', () => {
+    test('arc90 uri without app id raises', async () => {
       // Test arc90Uri raises RegistryResolutionError when no appId available.
       const config = new RegistryConfig() // No appId
       const registry = new AsaMetadataRegistry({ config })
 
-      expect(() => registry.arc90Uri({ assetId: 999 })).toThrow(RegistryResolutionError)
-      expect(() => registry.arc90Uri({ assetId: 999 })).toThrow(/Cannot build ARC-90 URI/)
+      await expect(registry.arc90Uri({ assetId: 999 })).rejects.toThrow(RegistryResolutionError)
+      await expect(registry.arc90Uri({ assetId: 999 })).rejects.toThrow(/Cannot build ARC-90 URI/)
     })
 
-    test('arc90 uri with no config app id but explicit', () => {
+    test('arc90 uri with no config app id but explicit', async () => {
       // Test arc90Uri works with explicit appId even if config has none.
       const config = new RegistryConfig()
       const registry = new AsaMetadataRegistry({ config })
 
-      const uri = registry.arc90Uri({ assetId: 999, appId: 12345 })
+      const uri = await registry.arc90Uri({ assetId: 999, appId: 12345 })
 
       expect(uri.appId).toBe(12345n)
     })
 
-    test('arc90 uri preserves netauth', () => {
+    test('arc90 uri preserves netauth', async () => {
       // Test arc90Uri preserves netauth from config.
       const config = new RegistryConfig({ appId: 12345, netauth: 'net:betanet' })
       const registry = new AsaMetadataRegistry({ config })
 
-      const uri = registry.arc90Uri({ assetId: 777 })
+      const uri = await registry.arc90Uri({ assetId: 777 })
 
       expect(uri.netauth).toBe('net:betanet')
     })
 
-    test('arc90 uri with none netauth', () => {
+    test('arc90 uri derives the netauth', async () => {
+      algodMock.getTransactionParams.mockReturnValue(respond({ genesisHash: b64Decode(TESTNET_GH_B64) }))
+      const registry = AsaMetadataRegistry.fromAlgod({ algod, appId: 778764613 })
+      const uri = (await registry.arc90Uri({ assetId: 12345 })).toUri()
+      expect(uri).toBe('algorand://net:testnet/app/778764613?box=AAAAAAAAMDk')
+    })
+
+    test('arc90 uri with none netauth', async () => {
       // Test arc90Uri with null netauth (mainnet).
       const config = new RegistryConfig({ appId: 12345 })
       const registry = new AsaMetadataRegistry({ config })
 
-      const uri = registry.arc90Uri({ assetId: 777 })
+      const uri = await registry.arc90Uri({ assetId: 777 })
 
       expect(uri.netauth).toBeNull()
     })
@@ -663,7 +709,7 @@ describe('asa metadata registry (workflow)', () => {
     appClient = createMockAppClient(12345n)
   })
 
-  test('read only workflow', () => {
+  test('read only workflow', async () => {
     // Test read-only workflow using fromAlgod.
     const registry = AsaMetadataRegistry.fromAlgod({ algod, appId: 12345 })
 
@@ -674,11 +720,11 @@ describe('asa metadata registry (workflow)', () => {
     expect(() => registry.write).toThrow(MissingAppClientError)
 
     // Should be able to create URIs
-    const uri = registry.arc90Uri({ assetId: 999 })
+    const uri = await registry.arc90Uri({ assetId: 999 })
     expect(uri.appId).toBe(12345n)
   })
 
-  test('read write workflow', () => {
+  test('read write workflow', async () => {
     // Test read-write workflow using fromAppClient.
     const registry = AsaMetadataRegistry.fromAppClient(appClient)
 
@@ -687,7 +733,7 @@ describe('asa metadata registry (workflow)', () => {
     expect(registry.write).toBeInstanceOf(AsaMetadataRegistryWrite)
 
     // Should be able to create URIs
-    const uri = registry.arc90Uri({ assetId: 999 })
+    const uri = await registry.arc90Uri({ assetId: 999 })
     expect(uri.appId).toBe(12345n)
   })
 
@@ -743,7 +789,7 @@ describe('asa metadata registry (localnet)', () => {
     expect(avmRecord.header.revision).toBe(boxRecord.header.revision)
 
     // The off-chain URI helper matches the canonical look-up, the on-chain partial URI and the ASA URL
-    const uri = registry.arc90Uri({ assetId }).toUri()
+    const uri = (await registry.arc90Uri({ assetId })).toUri()
     expect((await registry.read.resolveArc90Uri({ assetId })).toUri()).toBe(uri)
     expect(completePartialAssetUrl(await registry.read.arc89GetMetadataPartialUri(), assetId)).toBe(uri)
     const assetUrl = await new AlgodBoxReader(algod).getAssetUrl(assetId)
@@ -782,7 +828,7 @@ describe('asa metadata registry (localnet)', () => {
     const assetUrl = await new AlgodBoxReader(algod).getAssetUrl(assetId)
     const uri = await registry.read.resolveArc90UriFromAssetUrl({ assetId, assetUrl: assetUrl! })
     expect(uri).not.toBeNull()
-    expect(uri!.toUri()).toBe(registry.arc90Uri({ assetId }).toUri())
+    expect(uri!.toUri()).toBe((await registry.arc90Uri({ assetId })).toUri())
 
     const record = await registry.read.getAssetMetadata({ metadataUri: uri!.toUri() })
     expect(record.appId).toBe(client.appId)
@@ -794,5 +840,21 @@ describe('asa metadata registry (localnet)', () => {
     const derived = await unpinned.read.resolveArc90Uri({ assetId })
     expect(derived.netauth).toBe(netauthForGenesis(gh!))
     expect(derived.netauth).toMatch(/^gh:/)
+  })
+
+  test('localnet app client only knows its network', async () => {
+    // fromAppClient without algod: the reader takes the network from the app client, as the facade does
+    const registry = AsaMetadataRegistry.fromAppClient(client)
+    const assetId = await createArc89Asa({ assetManager, appClient: client })
+
+    const uri = await registry.arc90Uri({ assetId })
+    expect(uri.netauth).toMatch(/^gh:/)
+    expect((await registry.read.resolveArc90Uri({ assetId })).toUri()).toBe(uri.toUri())
+
+    // A URI of another network is not trusted, even naming the same registry
+    const foreign = new Arc90Uri({ netauth: 'net:testnet', appId: client.appId, boxName: null }).withAssetId(assetId)
+    await expect(registry.read.resolveArc90Uri({ metadataUri: foreign.toUri() })).rejects.toThrow(
+      RegistryResolutionError,
+    )
   })
 })

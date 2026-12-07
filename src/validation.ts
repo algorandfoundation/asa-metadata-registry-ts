@@ -6,8 +6,16 @@
 
 import { MetadataArc3Error, MetadataEncodingError, InvalidArc3PropertiesError } from './errors.js'
 import { REV_FLG_ARC20, REV_FLG_ARC62 } from './flags.js'
-import { ARC3_PROPERTIES_KEY_ARC20, ARC3_PROPERTIES_KEY_ARC62, ARC3_PROPERTIES_KEYS } from './constants.js'
+import {
+  ARC3_NAME,
+  ARC3_NAME_SUFFIX,
+  ARC3_PROPERTIES_KEY_ARC20,
+  ARC3_PROPERTIES_KEY_ARC62,
+  ARC3_PROPERTIES_KEYS,
+  ARC3_URL_SUFFIX,
+} from './constants.js'
 import { jsonIntegerMember, parseJsonStrict, stringifyJsonStrict } from './internal/json.js'
+import type { MetadataFlags } from './models.js'
 
 const UTF8_BOM = new Uint8Array([0xef, 0xbb, 0xbf])
 
@@ -18,6 +26,9 @@ const startsWith = (data: Uint8Array, prefix: Uint8Array): boolean => {
   }
   return true
 }
+
+const endsWith = (data: Uint8Array, suffix: Uint8Array): boolean =>
+  data.length >= suffix.length && startsWith(data.subarray(data.length - suffix.length), suffix)
 
 export const isPlainObject = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v)
@@ -63,7 +74,8 @@ const decodeMetadataText = (metadata: Uint8Array): string => {
  * Decode ARC-89 metadata bytes into a JS object.
  *
  * ARC-89 requires a UTF-8 JSON *object* (RFC 8259): duplicate object names, lone surrogate
- * escapes and non-finite numbers are rejected. Empty metadata bytes MUST be treated as `{}`.
+ * escapes and numbers that are non-finite or out of the double range are rejected. Empty metadata
+ * bytes MUST be treated as `{}`.
  * Number members written as `-0` or with a fraction or exponent that JS writes differently (e.g.
  * `1.0`, `1e3`) are accessor properties that keep their source text until a value is assigned to
  * them.
@@ -200,7 +212,7 @@ export const validateArc3Schema = (obj: Record<string, unknown>): void => {
  *
  * Currently validates that the `decimals` field (when present) matches the on-chain ASA decimals.
  */
-export const validateArc3Values = (obj: Record<string, unknown>, asaDecimals: number): void => {
+export const validateArc3Values = (obj: Record<string, unknown>, asaDecimals: number | null): void => {
   if (!('decimals' in obj)) return // ARC-3 allows omission; only enforce when present
 
   const dec = jsonIntegerMember(obj, 'decimals')
@@ -208,10 +220,21 @@ export const validateArc3Values = (obj: Record<string, unknown>, asaDecimals: nu
     throw new MetadataArc3Error(`ARC-3 field 'decimals' must be an integer, got ${jsonTypeName(obj['decimals'])}`)
   }
 
-  if (dec !== BigInt(asaDecimals)) {
+  if (dec < 0n) {
+    throw new MetadataArc3Error(`ARC-3 field 'decimals' must be non-negative, got ${dec}`)
+  }
+
+  // `asaDecimals = null` skips the comparison with the ASA decimals
+  if (asaDecimals !== null && dec !== BigInt(asaDecimals)) {
     throw new MetadataArc3Error(`ARC-3 field 'decimals' must match ASA decimals (${asaDecimals}), got ${dec}`)
   }
 }
+
+/** ARC-3 ASA parameters conventions: name `arc3` or `...@arc3`, or URL `...#arc3`. */
+export const isArc3Asa = (args: { name: Uint8Array; url: Uint8Array }): boolean =>
+  (args.name.length === ARC3_NAME.length && startsWith(args.name, ARC3_NAME)) ||
+  endsWith(args.name, ARC3_NAME_SUFFIX) ||
+  endsWith(args.url, ARC3_URL_SUFFIX)
 
 /**
  * Check if a JSON object contains ARC-3 specific fields.
@@ -233,21 +256,6 @@ export type Arc3PropertiesKeys = (typeof ARC3_PROPERTIES_KEYS)[number]
 export const ARC3_PROPERTIES_FLAG_TO_KEY: Partial<Record<number, Arc3PropertiesKeys>> = {
   [REV_FLG_ARC20]: ARC3_PROPERTIES_KEY_ARC20,
   [REV_FLG_ARC62]: ARC3_PROPERTIES_KEY_ARC62,
-}
-
-/**
- * Enforce: if metadata is declared ARC-20 and/or ARC-62, then it must be ARC-3.
- *
- * Raises `MetadataArc3Error` if ARC-20 or ARC-62 is set without ARC-3.
- */
-export const validateArc20Arc62RequireArc3 = (args: {
-  revArc20: boolean
-  revArc62: boolean
-  irrArc3: boolean
-}): void => {
-  if ((args.revArc20 || args.revArc62) && !args.irrArc3) {
-    throw new MetadataArc3Error('ARC-20 and ARC-62 require ARC-3 metadata')
-  }
 }
 
 /**
@@ -273,4 +281,14 @@ export const validateArc3Properties = (body: Record<string, unknown>, arcKey: Ar
   if (appId === undefined || appId <= 0n || appId > MAX_UINT64) {
     throw new InvalidArc3PropertiesError(`properties['${arcKey}']['application-id'] must be a positive uint64`)
   }
+}
+
+/**
+ * Validate the `properties` entry of each declared ARC-20/ARC-62 flag.
+ *
+ * Raises `InvalidArc3PropertiesError` if validation fails.
+ */
+export const validateFlagProperties = (body: Record<string, unknown>, flags: MetadataFlags): void => {
+  if (flags.reversible.arc20) validateArc3Properties(body, ARC3_PROPERTIES_KEY_ARC20)
+  if (flags.reversible.arc62) validateArc3Properties(body, ARC3_PROPERTIES_KEY_ARC62)
 }

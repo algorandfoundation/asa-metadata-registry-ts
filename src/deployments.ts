@@ -14,7 +14,7 @@ import { bytesEqual } from './internal/bytes.js'
 export const MAINNET_TRUSTED_DEPLOYER_ADDR = 'XODGWLOMKUPTGL3ZV53H3GZZWMCTJVQ5B2BZICFD3STSLA2LPSH6V6RW3I' as const
 export const TESTNET_TRUSTED_DEPLOYER_ADDR = 'QYK5DXJ27Y7WIWUJMP3FFOTEU56L4KTRP4CY2GAKRXZHHKLNWV6M7JLYJM' as const
 
-export const TESTNET_ASA_METADATA_REGISTRY_APP_ID = 772_968_354 as const
+export const TESTNET_ASA_METADATA_REGISTRY_APP_ID = 778_764_613 as const
 
 export type RegistryNetwork = 'mainnet' | 'testnet' | 'localnet'
 

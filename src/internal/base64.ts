@@ -54,3 +54,22 @@ export const b64DecodeStrict = (s: string): Uint8Array => {
   if (!STRICT_B64_RE.test(s)) throw new Error('Invalid base64')
   return decodeBase64(s)
 }
+
+/**
+ * Strict base64 as the AVM `base64_decode`: padding all or none, CR/LF ignored, canonical encoding.
+ *
+ * @throws {TypeError} If the input is not a string.
+ * @throws {Error} If the input is not valid base64 for the alphabet (URL-safe if `url`).
+ */
+export const b64DecodeAvm = (value: string, url: boolean): Uint8Array => {
+  assertString(value, 'base64 input')
+  const text = value.replace(/[\r\n]/g, '')
+  const unpadded = text.replace(/(?<!=)=+$/, '')
+  const padded = unpadded + '='.repeat((4 - (unpadded.length % 4)) % 4)
+  if (text !== unpadded && text !== padded) throw new Error('Invalid base64 padding')
+  const standard = url ? padded.replace(/-/g, '+').replace(/_/g, '/') : padded
+  if ((url && /[+/]/.test(padded)) || !STRICT_B64_RE.test(standard)) throw new Error('Invalid base64')
+  const decoded = decodeBase64(standard)
+  if (encodeBase64(decoded) !== standard) throw new Error('Non-canonical base64')
+  return decoded
+}

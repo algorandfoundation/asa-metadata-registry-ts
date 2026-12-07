@@ -6,7 +6,7 @@
  */
 
 import { runInNewContext } from 'node:vm'
-import { describe, expect, test } from 'vitest'
+import { describe, expect, test, vi } from 'vitest'
 import {
   hasLoneSurrogate,
   integerLiteralValue,
@@ -86,6 +86,15 @@ describe('parseJsonStrict', () => {
 
   test('rejects duplicate names', () => {
     expect(() => parseJsonStrict('{"a":1,"a":2}')).toThrow('Duplicate JSON object names are not allowed')
+    // Whatever the duplicated members hold: the scanned number sources are not read for them
+    for (const text of [
+      '{"a":{"b":1.0},"a":null}',
+      '{"a":1.0,"a":"x"}',
+      '{"a":[1],"a":true}',
+      '{"x":[{"a":1e400,"a":0}]}',
+    ]) {
+      expect(() => parseJsonStrict(text)).toThrow(new SyntaxError('Duplicate JSON object names are not allowed'))
+    }
   })
 
   test('decoded members read like plain JSON values', () => {
@@ -119,12 +128,17 @@ describe('parseJsonStrict', () => {
   test.each(['{"a":NaN}', '{"a":Infinity}', '{"a":-Infinity}', '{"a":1,}', "{'a':1}"])('rejects %s', (text) => {
     expect(() => parseJsonStrict(text)).toThrow(SyntaxError)
   })
+
+  test.each(['1E400', '-1e400', '9'.repeat(400)])('rejects a number out of the double range (%s)', (literal) => {
+    expect(() => parseJsonStrict(`{"a":[${literal}]}`)).toThrow(
+      new SyntaxError(`JSON number '${literal}' is out of range`),
+    )
+  })
 })
 
 describe('integerLiteralValue', () => {
   test.each([
     ['0', 0n],
-    ['-0', 0n],
     ['42', 42n],
     ['18446744073709551615', 18446744073709551615n],
     ['-1', -1n],
@@ -132,7 +146,7 @@ describe('integerLiteralValue', () => {
     expect(integerLiteralValue(raw)).toBe(expected)
   })
 
-  test.each(['1.0', '1e3', '01', 'true', '"1"', '{}', ''])('%s is not an integer literal', (raw) => {
+  test.each(['-0', '1.0', '1e3', '01', 'true', '"1"', '{}', ''])('%s is not an integer literal', (raw) => {
     expect(integerLiteralValue(raw)).toBeUndefined()
   })
 })
@@ -243,6 +257,39 @@ describe('stringifyJsonStrict', () => {
     expect(stringifyJsonStrict({ a: '😀' })).toBe('{"a":"😀"}')
   })
 
+  test('reads and writes number literals without the JSON source text extensions', () => {
+    // Engines without the reviver context and `JSON.rawJSON` decode and encode as the others
+    const parse = JSON.parse.bind(JSON)
+    type Reviver = (this: unknown, key: string, value: unknown) => unknown
+    vi.spyOn(JSON, 'parse').mockImplementation((text: string, reviver?: Reviver) =>
+      parse(
+        text,
+        reviver &&
+          function (this: unknown, k: string, v: unknown) {
+            return reviver.call(this, k, v)
+          },
+      ),
+    )
+    vi.stubGlobal('JSON', Object.assign(Object.create(JSON) as JSON, { rawJSON: undefined }))
+    try {
+      // Integer-like names come first in a JS object, whatever their place in the text
+      const text = '{"n":-0,"s":"-0","id":18446744073709551615,"1":1.0,"a":[-0,1,{"e":1e3,"x":[2.50]}]}'
+      const obj = parseJsonStrict(text).value as Record<string, unknown>
+      expect(jsonIntegerMember(obj, 'id')).toBe(18446744073709551615n)
+      expect(jsonIntegerMember(obj, '1')).toBeUndefined()
+      expect(jsonIntegerMember(obj, 'n')).toBeUndefined()
+      expect(jsonIntegerMember((obj.a as object[])[2]!, 'e')).toBeUndefined()
+      expect(stringifyJsonStrict(obj)).toBe(
+        '{"1":1.0,"n":-0,"s":"-0","id":18446744073709551615,"a":[-0,1,{"e":1e3,"x":[2.50]}]}',
+      )
+      expect(stringifyJsonStrict({ big: 2n ** 64n - 1n, s: 'x' })).toBe('{"big":18446744073709551615,"s":"x"}')
+      expect(() => parseJsonStrict('{"a":[1e400]}')).toThrow("JSON number '1e400' is out of range")
+    } finally {
+      vi.unstubAllGlobals()
+      vi.restoreAllMocks()
+    }
+  })
+
   test('applies toJSON before checking values', () => {
     expect(stringifyJsonStrict({ d: new Date(0) })).toBe('{"d":"1970-01-01T00:00:00.000Z"}')
   })
@@ -295,13 +342,13 @@ describe('jsonIntegerMember', () => {
   })
 
   test('decoded integer literals are exact', () => {
-    const obj = parseJsonStrict('{"a":18446744073709551615,"b":-0,"c":[7]}').value as Record<string, unknown>
+    const obj = parseJsonStrict('{"a":18446744073709551615,"b":0,"c":[7]}').value as Record<string, unknown>
     expect(jsonIntegerMember(obj, 'a')).toBe(18446744073709551615n)
     expect(jsonIntegerMember(obj, 'b')).toBe(0n)
     expect(jsonIntegerMember(obj['c'] as object, '0')).toBe(7n)
   })
 
-  test.each(['1.0', '1e3', '1.5', 'true', '"1"', 'null'])('decoded %s is not an integer', (literal) => {
+  test.each(['-0', '1.0', '1e3', '1.5', 'true', '"1"', 'null'])('decoded %s is not an integer', (literal) => {
     const obj = parseJsonStrict(`{"a":${literal}}`).value as Record<string, unknown>
     expect(jsonIntegerMember(obj, 'a')).toBeUndefined()
   })

@@ -7,20 +7,24 @@
 import { describe, expect, test } from 'vitest'
 import {
   InvalidArc3PropertiesError,
+  IrreversibleFlags,
   MetadataArc3Error,
   MetadataEncodingError,
+  MetadataFlags,
+  ReversibleFlags,
   validation,
 } from '@algorandfoundation/asa-metadata-registry-sdk'
 
 const {
   decodeMetadataJson,
   encodeMetadataJson,
+  isArc3Asa,
   isArc3Metadata,
   isPositiveUint64,
   validateArc3Properties,
   validateArc3Schema,
   validateArc3Values,
-  validateArc20Arc62RequireArc3,
+  validateFlagProperties,
 } = validation
 
 const utf8 = (s: string): Uint8Array => new TextEncoder().encode(s)
@@ -154,23 +158,31 @@ describe('is arc3 metadata', () => {
   })
 })
 
-describe('validate arc20 arc62 require arc3', () => {
-  test('allows when no arc20 no arc62', () => {
-    validateArc20Arc62RequireArc3({ revArc20: false, revArc62: false, irrArc3: false }) // should not throw
+describe('is arc3 asa', () => {
+  // Test the ARC-3 ASA parameters conventions.
+  test.each([
+    ['arc3', '', true],
+    ['Gold@arc3', '', true],
+    ['Gold', 'ipfs://cid#arc3', true],
+    ['Gold', 'ipfs://cid', false],
+    ['arc3 Gold', 'https://arc3.xyz', false],
+  ])('is arc3 asa (%s, %s)', (name, url, expected) => {
+    expect(isArc3Asa({ name: utf8(name), url: utf8(url) })).toBe(expected)
+  })
+})
+
+describe('validate flag properties', () => {
+  test('no flags skips validation', () => {
+    validateFlagProperties({}, MetadataFlags.empty()) // should not throw
   })
 
-  test('allows when arc3 true', () => {
-    validateArc20Arc62RequireArc3({ revArc20: true, revArc62: false, irrArc3: true })
-    validateArc20Arc62RequireArc3({ revArc20: false, revArc62: true, irrArc3: true })
-  })
-
-  test('rejects when arc20 or arc62 without arc3', () => {
-    const arc20Only = { revArc20: true, revArc62: false, irrArc3: false }
-    const arc62Only = { revArc20: false, revArc62: true, irrArc3: false }
-    expect(() => validateArc20Arc62RequireArc3(arc20Only)).toThrow(MetadataArc3Error)
-    expect(() => validateArc20Arc62RequireArc3(arc20Only)).toThrow(/require ARC-3/)
-    expect(() => validateArc20Arc62RequireArc3(arc62Only)).toThrow(MetadataArc3Error)
-    expect(() => validateArc20Arc62RequireArc3(arc62Only)).toThrow(/require ARC-3/)
+  test.each(['arc-20', 'arc-62'] as const)('declared flag validates properties (%s)', (key) => {
+    const flags = new MetadataFlags({
+      reversible: new ReversibleFlags({ arc20: key === 'arc-20', arc62: key === 'arc-62' }),
+      irreversible: IrreversibleFlags.empty(),
+    })
+    validateFlagProperties({ properties: { [key]: { 'application-id': 1 } } }, flags) // should not throw
+    expect(() => validateFlagProperties({}, flags)).toThrow(InvalidArc3PropertiesError)
   })
 })
 
@@ -254,6 +266,18 @@ describe('decode metadata json profile', () => {
   test('rejects duplicate nested names', () => {
     expect(() => decodeMetadataJson(utf8('{"a": {"b": 1, "b": 2}}'))).toThrow(MetadataEncodingError)
     expect(() => decodeMetadataJson(utf8('{"a": {"b": 1, "b": 2}}'))).toThrow(/Duplicate/)
+  })
+
+  test.each(['1E400', '9'.repeat(400)])('rejects a number out of the double range (%s)', (literal) => {
+    expect(() => decodeMetadataJson(utf8(`{"a":${literal}}`))).toThrow(MetadataEncodingError)
+    expect(() => decodeMetadataJson(utf8(`{"a":${literal}}`))).toThrow(/out of range/)
+  })
+
+  test('signed zero is not an integer', () => {
+    const obj = decodeMetadataJson(utf8('{"decimals":-0}'))
+    expect(() => validateArc3Schema(obj)).toThrow(MetadataArc3Error)
+    expect(() => validateArc3Schema(obj)).toThrow(/'decimals' must be an integer, got float/)
+    validateArc3Schema(decodeMetadataJson(utf8('{"decimals":0}'))) // should not throw
   })
 
   test.each(['{"x":"\\ud800"}', '{"\\udc00":1}', '{"a":["ok","\\ud800"]}'])('rejects lone surrogates (%s)', (raw) => {

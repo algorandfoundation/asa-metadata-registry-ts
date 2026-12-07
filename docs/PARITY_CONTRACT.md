@@ -3,7 +3,7 @@
 This repository is the TypeScript port of the **ASA Metadata Registry Python SDK** (reference implementation in
 [algorandfoundation/arc89](https://github.com/algorandfoundation/arc89), pinned by the `arc89` git submodule).
 
-Current parity target: **Python SDK v1.0.0** (ASA Metadata Registry contract built for AVM 13 / consensus v42).
+Current parity target: **Python SDK v2.1.1** (ASA Metadata Registry contract built for AVM 13 / consensus v42).
 
 The Python SDK public surface is defined by `asa_metadata_registry/__init__.py`.
 This document freezes the intended public API for the TypeScript SDK so the port
@@ -54,8 +54,9 @@ symbols, with async adaptations where needed.
   - `computeHeaderHash`, `computePageHash`, `computeMetadataHash`, `computeArc3MetadataHash`
 
 - Validation helpers:
-  - `encodeMetadataJson`, `decodeMetadataJson` (RFC 8259: no duplicate names, lone surrogates, non-finite numbers)
-  - `isArc3Metadata`, `validateArc3Schema`
+  - `encodeMetadataJson`, `decodeMetadataJson` (RFC 8259: no duplicate names, lone surrogates, non-finite numbers or
+    numbers out of the double range)
+  - `isArc3Asa`, `isArc3Metadata`, `validateArc3Schema`, `validateFlagProperties`
 
 - Models:
   - `RegistryParameters`, `MetadataHeader`, `MetadataBody`, `Pagination`, `PaginatedMetadata`, `MetadataSlice`
@@ -102,12 +103,15 @@ symbols, with async adaptations where needed.
   - `buildArc2MigrationMessageTxn`, `migrateLegacyMetadataToRegistry`
 
 - Facade:
-  - `AsaMetadataRegistry` (`fromAlgod`, `forNetwork`, `fromAppClient`), `RegistryConfig`
+  - `AsaMetadataRegistry` (`fromAlgod`, `forNetwork`, `fromAppClient`), `RegistryConfig` (`trustedVersions`)
+  - `forNetwork` and `arc90Uri` read the genesis hash of the connected network, so they are async here
 
 ## Notes
 
 - The generated client already exports ARC-56/ARC-4 struct typings (e.g. `MetadataHeader`,
   `RegistryParameters`, `MbrDelta`), but the SDK still provides its own domain models
   and conversion helpers where the Python SDK does.
-- TS-only conveniences (e.g. `AssetMetadataRecord.arc20AppId` / `arc62AppId`) are allowed as long
-  as they don't change the semantics of the ported API.
+- TS-only conveniences are allowed as long as they don't change the semantics of the ported API.
+- `WriteOptions` is a plain object: negative `extraResources`, `feePaddingTxns` or `feePool` are rejected when a write reads
+  them, not at construction.
+- A JS-built `-0` is integer zero: only a decoded `-0` literal is a non-integer, as in Python.

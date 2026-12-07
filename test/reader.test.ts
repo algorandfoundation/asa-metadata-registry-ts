@@ -36,6 +36,7 @@ import {
   MetadataBody,
   MetadataDriftError,
   MetadataEncodingError,
+  MetadataHashMismatchError,
   MetadataExistence,
   MetadataFlags,
   MetadataHeader,
@@ -56,9 +57,11 @@ import {
   b64Decode,
   b64UrlEncode,
   bitmasks,
+  computeArc3MetadataHash,
   getDefaultRegistryParams,
 } from '@algorandfoundation/asa-metadata-registry-sdk'
 import type { AsaMetadataRegistryClient } from '@/generated'
+import { b64DecodeAvm } from '@/internal/base64'
 import { concatBytes } from '@/internal/bytes'
 
 // ================================================================
@@ -184,7 +187,7 @@ const boxValue = (header: MetadataHeader, metadata: Uint8Array | string): Uint8A
 /** Algod box response (algosdk `modelsv2.Box`). */
 const boxModel = (name: Uint8Array, value: Uint8Array) => new modelsv2.Box({ name, round: 1, value })
 
-type AssetParamsFields = { url?: string; manager?: string }
+type AssetParamsFields = { url?: string; manager?: string; metadataHash?: Uint8Array; nameB64?: Uint8Array }
 
 /** Algod ASA response (algosdk `modelsv2.Asset`); `params: null` omits the Asset Params. */
 const assetModel = (assetId: bigint | number, params: AssetParamsFields | null) =>
@@ -199,10 +202,12 @@ const assetModel = (assetId: bigint | number, params: AssetParamsFields | null) 
 /** Helper to mock algod box response (for any registry and box name). */
 const mockBoxResponse = (value: Uint8Array) => {
   algod.getApplicationBoxByName.mockImplementation((_appId, name) => resolvedRequest(boxModel(name, value)))
+  // The contract-equivalent BOX getters require the ASA to exist
+  mockAssetInfo({})
 }
 
 /** Helper to mock algod ASA response. */
-const mockAssetInfo = (params: AssetParamsFields | null) => {
+function mockAssetInfo(params: AssetParamsFields | null) {
   algod.getAssetByID.mockImplementation((assetId) => resolvedRequest(assetModel(assetId, params)))
 }
 
@@ -1408,6 +1413,24 @@ describe('trusted registry resolution', () => {
     ])
   })
 
+  test('equivalent gh netauth is accepted', async () => {
+    mockGenesisHash(b64Decode(TESTNET_GH_B64))
+    const reader = new AsaMetadataRegistryRead({ appId: 778764613, netauth: 'net:testnet', algod: algodReader })
+    const gh = b64UrlEncode(b64Decode(TESTNET_GH_B64))
+
+    const uri = await reader.resolveArc90Uri({ metadataUri: `algorand://gh:${gh}/app/778764613?box=AAAAAAAAMDk` })
+    expect(uri.appId).toBe(778764613n)
+    await expect(reader.resolveArc90Uri({ metadataUri: 'algorand://app/778764613?box=AAAAAAAAMDk' })).rejects.toThrow(
+      RegistryResolutionError,
+    )
+  })
+
+  test('empty netauth is mainnet', async () => {
+    const reader = new AsaMetadataRegistryRead({ appId: 7, netauth: '' })
+    const uri = await reader.resolveArc90Uri({ metadataUri: 'algorand://app/7?box=AAAAAAAAMDk' })
+    expect(uri.netauth).toBeNull()
+  })
+
   test('genesis hash is fetched once per reader (TS-only)', async () => {
     // A network's genesis hash never changes, so the reader caches it.
     mockGenesisHash(b64Decode(TESTNET_GH_B64))
@@ -1581,6 +1604,73 @@ describe('drift retries', () => {
 // TS-only: Box Reader Strictness Tests
 // ================================================================
 
+describe('get asset metadata verify am', () => {
+  // The registry copies a nonzero ASA `am` unchecked: the reader verifies it.
+  const genuine = '{"name":"Genuine"}'
+
+  const readerFor = (body: string, asaName: string): AsaMetadataRegistryRead => {
+    const am = computeArc3MetadataHash(utf8(genuine))
+    const header = new MetadataHeader({
+      identifiers: bitmasks.MASK_ID_SHORT,
+      flags: new MetadataFlags({
+        reversible: ReversibleFlags.empty(),
+        irreversible: new IrreversibleFlags({ immutable: true }),
+      }),
+      metadataHash: am,
+      revision: 1,
+      deprecatedBy: 0,
+    })
+    mockBoxResponse(boxValue(header, body))
+    mockAssetInfo({ metadataHash: am, nameB64: utf8(asaName) })
+    return new AsaMetadataRegistryRead({ appId: 123, algod: algodReader })
+  }
+
+  test('arc3 asa with another body is rejected', async () => {
+    const reader = readerFor('{"name":"Swapped"}', 'Gold@arc3')
+    await expect(reader.getAssetMetadata({ assetId: 456 })).rejects.toThrow(MetadataHashMismatchError)
+    const record = await reader.getAssetMetadata({ assetId: 456, verifyAm: false })
+    expect(record.json).toEqual({ name: 'Swapped' })
+  })
+
+  test('arc3 asa with genuine body', async () => {
+    const reader = readerFor(genuine, 'Gold@arc3')
+    expect((await reader.getAssetMetadata({ assetId: 456 })).json).toEqual({ name: 'Genuine' })
+  })
+
+  test('unknown convention is not verified', async () => {
+    const reader = readerFor('{"name":"Swapped"}', 'Gold')
+    expect((await reader.getAssetMetadata({ assetId: 456 })).json).toEqual({ name: 'Swapped' })
+  })
+})
+
+describe('base64 as the AVM', () => {
+  // The BOX base64 getter decodes as the AVM `base64_decode`: padding all or none, CR/LF ignored.
+  test.each([
+    ['AQ==', false, [0x01]],
+    ['AQ', false, [0x01]],
+    ['AQID\nBAUG', false, [1, 2, 3, 4, 5, 6]],
+    ['f_________8', true, [0x7f, ...Array<number>(7).fill(0xff)]],
+  ] as const)('accepts %j', (value, url, expected) => {
+    expect(b64DecodeAvm(value, url)).toEqual(new Uint8Array(expected))
+  })
+
+  test.each([
+    ['AR==', false],
+    ['AQ===', true],
+    ['AQ=', false],
+    ['f/////////8', true],
+  ] as const)('rejects %j', (value, url) => {
+    expect(() => b64DecodeAvm(value, url)).toThrow(Error)
+  })
+
+  test('rejects a long inner run of padding in linear time', () => {
+    const value = `A${'='.repeat(100_000)}A`
+    const start = performance.now()
+    expect(() => b64DecodeAvm(value, false)).toThrow(Error)
+    expect(performance.now() - start).toBeLessThan(500)
+  })
+})
+
 describe('box reader strictness', () => {
   // The BOX getters fail like their AVM counterparts.
   let reader: AsaMetadataRegistryRead
@@ -1595,6 +1685,15 @@ describe('box reader strictness', () => {
 
     const result = await reader.arc89CheckMetadataExists({ assetId: 456, source: MetadataSource.BOX })
     expect([result.asaExists, result.metadataExists]).toEqual([false, false])
+  })
+
+  test('box getter requires the asa', async () => {
+    algod.getAssetByID.mockImplementation(() => rejectedRequest(new Error('asset does not exist')))
+
+    await expect(reader.arc89GetMetadataHeader({ assetId: 2, source: MetadataSource.BOX })).rejects.toThrow(
+      AsaNotFoundError,
+    )
+    expect(algod.getApplicationBoxByName).not.toHaveBeenCalled()
   })
 
   test('check metadata exists propagates other algod errors', async () => {
@@ -1721,7 +1820,7 @@ describe('box reader strictness', () => {
       getter: 'string' as const,
       key: 'name',
       error: MetadataEncodingError,
-      message: /JSON getters reject numbers outside the float64 range/,
+      message: /JSON number '-1e400' is out of range/,
     },
     {
       label: 'uint64 value -0',

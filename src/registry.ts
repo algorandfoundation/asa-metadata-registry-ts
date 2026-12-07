@@ -6,7 +6,7 @@
 
 import { AlgodBoxReader, AlgodClientSubset } from './algod.js'
 import { Arc90Uri } from './codec.js'
-import { DEFAULT_DEPLOYMENTS } from './deployments.js'
+import { DEFAULT_DEPLOYMENTS, netauthForGenesis } from './deployments.js'
 import { MissingAppClientError, RegistryResolutionError } from './errors.js'
 import { AsaMetadataRegistryAvmRead } from './read/avm.js'
 import { AsaMetadataRegistryRead } from './read/reader.js'
@@ -25,14 +25,21 @@ const asUint64BigIntOrNull = (v: bigint | number | null | undefined, name: strin
  *
  * @property appId - Registry App ID (application id).
  * @property netauth - ARC-90 netauth, e.g. "net:testnet"; null means mainnet/unspecified.
+ * @property trustedVersions - Newer trusted registry versions, oldest first (Deprecated By is followed to them).
  */
 export class RegistryConfig {
   public readonly appId: bigint | null
   public readonly netauth: string | null
+  public readonly trustedVersions: readonly bigint[]
 
-  constructor(args?: { appId?: bigint | number | null; netauth?: string | null }) {
+  constructor(args?: {
+    appId?: bigint | number | null
+    netauth?: string | null
+    trustedVersions?: readonly (bigint | number)[]
+  }) {
     this.appId = asUint64BigIntOrNull(args?.appId, 'appId')
     this.netauth = args?.netauth ?? null
+    this.trustedVersions = Object.freeze((args?.trustedVersions ?? []).map((v) => asUint64BigInt(v, 'trustedVersions')))
     Object.freeze(this)
   }
 }
@@ -50,6 +57,7 @@ export class AsaMetadataRegistry {
 
   private readonly algodReader: AlgodBoxReader | null
   private readonly baseGeneratedClient: AsaMetadataRegistryClient | null
+  private appClientAlgodReader: AlgodBoxReader | null | undefined
   private readonly generatedClientFactory: ((appId: bigint) => AsaMetadataRegistryClient) | null
   private readonly avmReaderFactory: ((appId: bigint) => AsaMetadataRegistryAvmRead) | null
   private readonly _write: AsaMetadataRegistryWrite | null
@@ -109,7 +117,20 @@ export class AsaMetadataRegistry {
       algod: this.algodReader,
       avmFactory: this.avmReaderFactory,
       netauth: this.config.netauth,
+      trustedVersions: this.config.trustedVersions,
+      // Without `algod`, the reader knows the network from the app client
+      genesisHash: () => this.genesisHash(),
     })
+  }
+
+  /** Genesis hash (base64) of the connected network, if a client can tell. */
+  private async genesisHash(): Promise<string | null> {
+    if (this.algodReader) return await this.algodReader.getGenesisHashB64()
+    if (this.appClientAlgodReader === undefined) {
+      const algod = this.baseGeneratedClient?.algorand?.client?.algod
+      this.appClientAlgodReader = algod ? new AlgodBoxReader(algod) : null
+    }
+    return (await this.appClientAlgodReader?.getGenesisHashB64()) ?? null
   }
 
   get write(): AsaMetadataRegistryWrite {
@@ -130,9 +151,14 @@ export class AsaMetadataRegistry {
     algod: AlgodClientSubset
     appId: bigint | number | null
     netauth?: string | null
+    trustedVersions?: readonly (bigint | number)[]
   }): AsaMetadataRegistry {
     return new AsaMetadataRegistry({
-      config: new RegistryConfig({ appId: args.appId, netauth: args.netauth ?? null }),
+      config: new RegistryConfig({
+        appId: args.appId,
+        netauth: args.netauth ?? null,
+        trustedVersions: args.trustedVersions,
+      }),
       algod: args.algod,
       appClient: null,
     })
@@ -141,26 +167,45 @@ export class AsaMetadataRegistry {
   /**
    * Pin the registry to a trusted deployment (`DEFAULT_DEPLOYMENTS`) by network name.
    *
-   * @throws {RegistryResolutionError} If there is no trusted deployment for the network.
+   * @throws {RegistryResolutionError} If there is no trusted deployment for the network, or a
+   * given client is connected to another network.
    */
-  static forNetwork(
+  static async forNetwork(
     network: string,
     args?: {
       algod?: AlgodClientSubset | null
       appClient?: AsaMetadataRegistryClient | null
+      trustedVersions?: readonly (bigint | number)[]
     },
-  ): AsaMetadataRegistry {
+  ): Promise<AsaMetadataRegistry> {
     const deployment = Object.prototype.hasOwnProperty.call(DEFAULT_DEPLOYMENTS, network)
       ? DEFAULT_DEPLOYMENTS[network]
       : undefined
     if (deployment === undefined || deployment.appId === null) {
       throw new RegistryResolutionError(`No trusted deployment for network ${JSON.stringify(network)}`)
     }
-    return new AsaMetadataRegistry({
-      config: new RegistryConfig({ appId: deployment.appId, netauth: deployment.arc90UriNetauth }),
+    const registry = new AsaMetadataRegistry({
+      config: new RegistryConfig({
+        appId: deployment.appId,
+        netauth: deployment.arc90UriNetauth,
+        trustedVersions: args?.trustedVersions,
+      }),
       algod: args?.algod ?? null,
       appClient: args?.appClient ?? null,
     })
+    const genesisHashes = [await registry.genesisHash()]
+    const appClientAlgod = args?.appClient?.algorand?.client?.algod
+    if (args?.algod && appClientAlgod) {
+      genesisHashes.push(await new AlgodBoxReader(appClientAlgod).getGenesisHashB64())
+    }
+    for (const gh of genesisHashes) {
+      if (gh !== null && gh !== deployment.genesisHashB64) {
+        throw new RegistryResolutionError(
+          `The connected network is not ${JSON.stringify(network)} (genesis hash ${gh})`,
+        )
+      }
+    }
+    return registry
   }
 
   /**
@@ -173,6 +218,7 @@ export class AsaMetadataRegistry {
       algod?: AlgodClientSubset | null
       appId?: bigint | number | null
       netauth?: string | null
+      trustedVersions?: readonly (bigint | number)[]
     },
   ): AsaMetadataRegistry {
     // If appId isn't provided, attempt to read it from the generated client's appId.
@@ -182,7 +228,11 @@ export class AsaMetadataRegistry {
     }
 
     return new AsaMetadataRegistry({
-      config: new RegistryConfig({ appId: inferredAppId, netauth: args?.netauth ?? null }),
+      config: new RegistryConfig({
+        appId: inferredAppId,
+        netauth: args?.netauth ?? null,
+        trustedVersions: args?.trustedVersions,
+      }),
       algod: args?.algod ?? null,
       appClient: appClient,
     })
@@ -193,17 +243,23 @@ export class AsaMetadataRegistry {
   // ------------------------------------------------------------------
 
   /**
-   * Build a full ARC-90 URI for an assetId using configured netauth + appId.
+   * Build a full ARC-90 URI for an assetId using configured netauth + appId; without a configured
+   * netauth, it is the one of the connected network.
    *
    * Note: this is an *off-chain* convenience; if you need the exact string returned by
    * the on-chain method, use `read.arc89GetMetadataPartialUri({ source: MetadataSource.AVM })`.
    */
-  arc90Uri(args: { assetId: bigint | number; appId?: bigint | number | null }): Arc90Uri {
+  async arc90Uri(args: { assetId: bigint | number; appId?: bigint | number | null }): Promise<Arc90Uri> {
     const resolvedAppId = asUint64BigIntOrNull(args?.appId, 'appId') ?? this.config.appId
     if (resolvedAppId === null) {
       throw new RegistryResolutionError('Cannot build ARC-90 URI without appId')
     }
-    return new Arc90Uri({ netauth: this.config.netauth, appId: resolvedAppId, boxName: null }).withAssetId(args.assetId)
+    let netauth = this.config.netauth || null
+    if (netauth === null) {
+      const gh = await this.genesisHash()
+      netauth = gh !== null ? netauthForGenesis(gh) : null
+    }
+    return new Arc90Uri({ netauth, appId: resolvedAppId, boxName: null }).withAssetId(args.assetId)
   }
 
   // ------------------------------------------------------------------
