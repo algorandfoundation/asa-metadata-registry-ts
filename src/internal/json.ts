@@ -348,7 +348,7 @@ export const stringifyJsonStrict = (value: unknown): string | undefined => {
   })
   if (tag === undefined || result === undefined) return result
   // Match whole string tokens (including escapes), and never replace object keys.
-  return result.replace(/"(?:\\.|[^"\\])*"/g, (token: string, offset: number) => {
+  return result.replace(/"(?:\\.|[^"\\])*"?/g, (token: string, offset: number) => {
     if (result[offset + token.length] === ':') return token
     const text = JSON.parse(token) as string
     return text.startsWith(tag) ? text.slice(tag.length) : token
